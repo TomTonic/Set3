@@ -34,6 +34,14 @@ in place.
 Hashing is provided by [github.com/TomTonic/Set3/hashing], which picks a hash
 function per element type when the set is created. A Set3 is not safe for
 concurrent modification.
+
+Floating-point elements follow set semantics rather than those of ==: every
+NaN is the same element, wherever it sits in the element — a bare float, a
+complex part, a struct field or an array element. Adding NaN twice leaves one,
+and Contains finds it. A map[float64]struct{} instead keeps a separate entry for
+every NaN ever added and can never find one. As with ==, -0.0 and +0.0 are the
+same element. Interface element types are the exception: their NaNs are hashed
+by hash/maphash, which hashes a NaN randomly, so they behave as in a map.
 */
 package set3
 
@@ -44,6 +52,7 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"strings"
+	"unsafe"
 
 	"github.com/TomTonic/Set3/hashing"
 	"github.com/TomTonic/Set3/internal/prime"
@@ -151,6 +160,10 @@ func set3hasZeroByte(x uint64) uint64 {
 // Set3 is a hash set of type K.
 type Set3[T comparable] struct {
 	hashFunction hashing.RuntimeHasher[T]
+	// nanEqual completes == for element types holding floats, so that a set
+	// treats every NaN as one value, as its hash already does. It is nil for
+	// every other type, and used only for elements holding a NaN; see holdsNaN.
+	nanEqual     hashing.EqualFunction
 	groupCtrl    []uint64
 	groupSlot    [][set3groupSize]T
 	resident     uint32
@@ -218,6 +231,7 @@ func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] {
 	nrOfGroups := groupCountFor(reqNrOfGroups)
 	result := &Set3[T]{
 		hashFunction: hashing.MakeRuntimeHasher[T](randomSeed()),
+		nanEqual:     hashing.MakeNaNEqual[T](),
 		groupCtrl:    make([]uint64, nrOfGroups),
 		groupSlot:    make([][set3groupSize]T, nrOfGroups),
 		elementLimit: uint32(float64(nrOfGroups) * set3maxAvgGroupLoad),
@@ -339,6 +353,7 @@ Example:
 func (thisSet *Set3[T]) Clone() *Set3[T] {
 	result := &Set3[T]{
 		hashFunction: thisSet.hashFunction,
+		nanEqual:     thisSet.nanEqual,
 		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
 		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),
 		elementLimit: thisSet.elementLimit,
@@ -364,6 +379,10 @@ Example:
 */
 func (thisSet *Set3[T]) Contains(element T) bool {
 	hash := thisSet.hashFunction.Hash(element)
+	if thisSet.nanEqual != nil && holdsNaN(element) {
+		_, _, found := thisSet.findNaN(element, hash)
+		return found
+	}
 	H2 := (hash & 0x0000_0000_0000_007f)
 	groupCtrl := thisSet.groupCtrl
 	groupSlot := thisSet.groupSlot
@@ -399,6 +418,52 @@ func (thisSet *Set3[T]) Contains(element T) bool {
 		currentGroupIndex++ // carousel through all groups
 		if currentGroupIndex == groupCount {
 			currentGroupIndex = 0
+		}
+	}
+}
+
+// holdsNaN reports whether x contains a NaN anywhere — as a bare float, a
+// complex part, a struct field or an array element. Every other component of
+// a comparable value equals itself, so x != x is true exactly then.
+//
+// It decides which probe an operation takes. A set's equality differs from ==
+// only for elements holding a NaN, so every other element is looked up by the
+// plain probe loops, unchanged, and only a NaN takes findNaN. Keeping the NaN
+// handling out of those loops is deliberate: an equality call inside them,
+// even one that never runs, made the compiler spill the loop's registers on
+// every H2 match, and rtcompare measured Contains 2.4% slower for uint64 and
+// 6.8% slower for float64 that way.
+func holdsNaN[T comparable](x T) bool {
+	return x != x //nolint:gocritic // the self-comparison is the NaN test
+}
+
+// findNaN is the probe for an element that holds a NaN, which == cannot find.
+// It walks the same probe sequence as Contains and compares with nanEqual, so
+// that every NaN is one element, as the hash already treats it. Callers only
+// reach it when nanEqual is non-nil and holdsNaN(element) is true.
+//
+// Returns the group and slot of the stored element, and whether there is one.
+func (thisSet *Set3[T]) findNaN(element T, hash uint64) (group uint64, slot int, found bool) {
+	H2 := hash & 0x0000_0000_0000_007f
+	groupCtrl := thisSet.groupCtrl
+	groupSlot := thisSet.groupSlot
+	groupCount := uint64(len(groupCtrl))
+	p := hashing.Noescape(unsafe.Pointer(&element)) //nolint:gosec
+	g := getGroupIndex(hash, groupCount)
+	for {
+		ctrl := groupCtrl[g]
+		for m := set3ctlrMatchH2(ctrl, H2); m != 0; m &= m - 1 {
+			s := bits.TrailingZeros64(m) >> 3
+			if thisSet.nanEqual(p, unsafe.Pointer(&groupSlot[g][s])) { //nolint:gosec
+				return g, s, true
+			}
+		}
+		if set3ctlrMatchEmpty(ctrl) != 0 {
+			return 0, 0, false
+		}
+		g++
+		if g == groupCount {
+			g = 0
 		}
 	}
 }
@@ -664,6 +729,13 @@ func (thisSet *Set3[T]) Add(element T) {
 		thisSet.grow()
 	}
 	hash := thisSet.hashFunction.Hash(element)
+	if thisSet.nanEqual != nil && holdsNaN(element) {
+		if _, _, found := thisSet.findNaN(element, hash); found {
+			return
+		}
+		// Absent: the loop below cannot match an element holding a NaN, so it
+		// does exactly what it does for any absent element and inserts it.
+	}
 	H2 := (hash & 0x0000_0000_0000_007f)
 	groupCtrl := thisSet.groupCtrl
 	groupSlot := thisSet.groupSlot
@@ -845,6 +917,13 @@ Example:
 */
 func (thisSet *Set3[T]) Remove(element T) bool {
 	hash := thisSet.hashFunction.Hash(element)
+	if thisSet.nanEqual != nil && holdsNaN(element) {
+		g, s, found := thisSet.findNaN(element, hash)
+		if found {
+			thisSet.removeAt(g, s)
+		}
+		return found
+	}
 	H2 := (hash & 0x0000_0000_0000_007f)
 	groupCtrl := thisSet.groupCtrl
 	groupSlot := thisSet.groupSlot
@@ -863,7 +942,12 @@ func (thisSet *Set3[T]) Remove(element T) bool {
 				// clear the according bit in H2matches
 				H2matches &= H2matches - 1
 				if element == slot[s] {
-					// Found.
+					// Found. This is removeAt written out on purpose: as a call
+					// here it cost Remove+Add 6.7% for uint64 (rtcompare), so
+					// the plain probe keeps its own copy and only the NaN probe
+					// calls removeAt. Change both or neither;
+					// TestRemoveAtMatchesTheInlineRemoval holds them equal.
+					//
 					// optimization: if |m.ctrl[g]| contains any empty
 					// metadata byte, we can actually delete |element|
 					// rather than placing a tombstone.
@@ -906,6 +990,41 @@ func (thisSet *Set3[T]) Remove(element T) bool {
 		if currentGroupIndex == groupCount {
 			currentGroupIndex = 0
 		}
+	}
+}
+
+// removeAt clears the element in slot s of group g, which the caller has found
+// to be the one to remove. Only the NaN probe in Remove calls it; the plain
+// probe carries the same steps written out, because a call on that path cost
+// Remove+Add 6.7% for uint64. TestRemoveAtMatchesTheInlineRemoval holds the
+// two equal.
+func (thisSet *Set3[T]) removeAt(g uint64, s int) {
+	ctrl := thisSet.groupCtrl[g]
+	// optimization: if the group contains any empty metadata byte, we can
+	// actually delete the element rather than placing a tombstone. Any probes
+	// into this group would already be terminated by the existing empty slot.
+	// Therefore, reclaiming slot s will not cause premature termination of
+	// probes into it.
+	if set3ctlrMatchEmpty(ctrl) != 0 {
+		thisSet.groupCtrl[g] = setCTRLat(ctrl, set3Empty, s)
+		thisSet.resident--
+	} else {
+		thisSet.groupCtrl[g] = setCTRLat(ctrl, set3Deleted, s)
+		thisSet.dead++
+		/*
+			// unfortunately, the following would be an invalid optimization. The algorithm might stop searching for elements too early.
+			// In cases where the elements with a matching H2 spill over in the next group, we need the tombstones.
+			if group.ctrl == set3AllDeleted {
+				group.ctrl = set3AllEmpty
+				thisSet.dead -= set3groupSize
+				thisSet.resident -= set3groupSize
+			}
+		*/
+	}
+	var k T
+	thisSet.groupSlot[g][s] = k
+	if thisSet.removeLeftTooManyTombstones() {
+		thisSet.compactInPlace()
 	}
 }
 

@@ -82,9 +82,9 @@ type wordPlan struct {
 // holds exactly for the patterns with an all-ones exponent and a non-zero
 // mantissa.
 //
-// NaN is canonicalized even though a set can never find a NaN again — NaN !=
-// NaN means Contains always misses. The point is that the NaNs a caller does
-// insert do not spread across buckets by bit pattern.
+// NaN is canonicalized because a set treats every NaN as one value: all NaNs
+// must hash alike so that the set's NaN-aware equality (see MakeNaNEqual) gets
+// to compare them at all.
 func canonF64FromBits(u uint64) uint64 {
 	a := u << 1 // the magnitude, shifted; the sign bit is gone
 	if a == 0 {

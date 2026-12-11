@@ -85,9 +85,8 @@ func HashF32SM(p unsafe.Pointer, seed uint64) uint64 {
 	case f == 0:
 		bits = 0
 	case math.IsNaN(float64(f)):
-		// even though we can never "find" NaN in a set (as NaN != NaN),
-		// we still want all NaN values to hash to the same value
-		// to avoid unnecessary collisions with other values
+		// A set treats every NaN as one value, so all NaNs must hash
+		// alike; MakeNaNEqual is the matching half on the equality side.
 		bits = 0x7fc00000 // canonical representation of NaN for float32
 	default:
 		bits = math.Float32bits(f)
@@ -105,9 +104,8 @@ func HashF64WHdet(p unsafe.Pointer, seed uint64) uint64 {
 	case f == 0:
 		bits = 0
 	case math.IsNaN(f):
-		// even though we can never "find" NaN in a set (as NaN != NaN),
-		// we still want all NaN values to hash to the same value
-		// to avoid unnecessary collisions with other values
+		// A set treats every NaN as one value, so all NaNs must hash
+		// alike; MakeNaNEqual is the matching half on the equality side.
 		bits = 0x7ff8000000000000 // canonical representation of NaN for float64
 	default:
 		bits = math.Float64bits(f)
