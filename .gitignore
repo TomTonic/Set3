@@ -5,3 +5,7 @@ venv
 .DS_Store
 *.xlsx
 cpu.prof
+# build and profiling output
+*.test
+*.prof
+coverage.out
