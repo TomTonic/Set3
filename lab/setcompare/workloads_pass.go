@@ -176,16 +176,21 @@ func buildIntersectWorkload[T comparable](w *Workload, mk keyMaker[T], size int)
 		}
 	}
 
-	setA := set3.FromArray(left)
-	setB := set3.FromArray(right)
-	mapA := make(map[T]struct{}, size)
-	mapB := make(map[T]struct{}, size)
-	for _, k := range left {
-		mapA[k] = struct{}{}
-	}
-	for _, k := range right {
-		mapB[k] = struct{}{}
-	}
+	var setA, setB *set3.Set3[T]
+	var mapA, mapB map[T]struct{}
+	inBuildOrder(func() {
+		setA = set3.FromArray(left)
+		setB = set3.FromArray(right)
+	}, func() {
+		mapA = make(map[T]struct{}, size)
+		mapB = make(map[T]struct{}, size)
+		for _, k := range left {
+			mapA[k] = struct{}{}
+		}
+		for _, k := range right {
+			mapB[k] = struct{}{}
+		}
+	})
 
 	w.ItemsPerOp = float64(size)
 	w.Allocating = true
@@ -255,11 +260,14 @@ func buildIntersectWorkload[T comparable](w *Workload, mk keyMaker[T], size int)
 // between two ways of doing nothing.
 func buildIterateWorkload[T comparable](w *Workload, mk keyMaker[T], fold folder[T], size int) *Workload {
 	keys := buildKeys(mk, memberDomain, size)
-	s := set3.FromArray(keys)
-	m := make(map[T]struct{}, size)
-	for _, k := range keys {
-		m[k] = struct{}{}
-	}
+	var s *set3.Set3[T]
+	var m map[T]struct{}
+	inBuildOrder(func() { s = set3.FromArray(keys) }, func() {
+		m = make(map[T]struct{}, size)
+		for _, k := range keys {
+			m[k] = struct{}{}
+		}
+	})
 
 	w.ItemsPerOp = float64(size)
 	// Not allocating, despite appearances. MutableRange returns a closure per

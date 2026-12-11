@@ -20,8 +20,8 @@
 //
 // # What makes this different from setbench
 //
-// [setbench] measures each implementation on its own and prints the numbers.
-// This package asks the harder question — is the difference real on this
+// [setbench] began by measuring each implementation on its own and printing the
+// numbers; its historical series still do. This package asks the harder question — is the difference real on this
 // machine, right now — and answers it with the full rtcompare protocol
 // (see https://github.com/TomTonic/rtcompare/blob/main/HOWTO.md):
 //
@@ -37,6 +37,13 @@
 //  5. Correlated samples are resampled in blocks instead of one at a time.
 //  6. The reported difference carries a confidence interval, and a result that
 //     does not clear both zero and the noise floor is reported as unresolved.
+//  7. All of that happens in several processes, each with a fresh heap layout,
+//     its own shuffled cell order and an alternating build order, and the
+//     processes are pooled. One process is one observation of where its memory
+//     happened to lie, and its interval is several times too narrow for the
+//     tens of megabytes the large cells hold; only the scatter between
+//     processes shows how much of a difference survives a fresh start. See
+//     [RuntimeSuite] and [PoolRuntime].
 //
 // A number from here therefore comes with the evidence for it. "Set3 is 12%
 // faster" is written down as "12%, 95% CI [9%, 15%], noise floor 0.4%,
@@ -53,9 +60,10 @@
 //
 // # Running it
 //
-//	go test -tags set3lab -run TestCompareSuite -timeout 180m ./lab/setcompare
+//	go test -tags set3lab -run TestCompareSuite -timeout 0 ./lab/setcompare
 //
-// The default run takes roughly 20-40 minutes and writes
+// The default run, six processes one after another, takes one to three hours
+// and writes
 // lab/results/setcompare/*.csv. Everything is configurable through SET3_CMP_*
 // environment variables, see [Config]. Feed the CSVs to lab/cmd/setchart to
 // get the SVGs the README embeds.

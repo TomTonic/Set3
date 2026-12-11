@@ -23,12 +23,25 @@ import (
 
 	"github.com/TomTonic/Set3/hashing"
 	"github.com/TomTonic/Set3/lab/hashalt"
+	"github.com/TomTonic/Set3/lab/measure"
+	"github.com/TomTonic/rtcompare"
+	"github.com/TomTonic/rtcompare/multiproc"
 )
 
-var laneSink uint64
+// These comparisons hold the shipping byte hash against the serial routine it
+// replaced, which lab/hashalt keeps runnable for exactly this purpose. Both
+// sides have to stay measurable or the claim in the README stops being
+// checkable by anyone who did not take the measurement.
 
 // laneSeed is fixed so that a run is reproducible.
 const laneSeed = uint64(0x243f6a8885a308d3)
+
+const (
+	laneKeys = 4096
+	laneMask = laneKeys - 1
+)
+
+var laneSizes = []int{8, 12, 16, 20, 24, 32, 64}
 
 // makeStrings builds count distinct strings of exactly size bytes.
 func makeStrings(size, count int) []string {
@@ -46,95 +59,174 @@ func makeStrings(size, count int) []string {
 	return out
 }
 
-// These benchmarks compare the shipping byte hash against the serial routine it
-// replaced, which lab/hashalt keeps runnable for exactly this purpose. Both
-// sides have to stay measurable or the claim in the README stops being checkable
-// by anyone who did not take the measurement.
+// String kernels. Throughput hashes independent keys back to back; latency
+// lets each hash choose the next key, so nothing can overlap.
 
-// BenchmarkHashThroughput measures independent hashes back to back, which is
-// what a stream of unrelated lookups produces: the processor can overlap one
-// hash with the next, so this reports how much *work* each routine is, not how
-// long it takes to get an answer.
-func BenchmarkHashThroughput(b *testing.B) {
-	for _, size := range []int{8, 12, 16, 20, 24, 32, 64} {
-		keys := makeStrings(size, 4096)
-		b.Run(fmt.Sprintf("len=%d", size), func(b *testing.B) {
-			b.Run("serial baseline", func(b *testing.B) {
-				var acc uint64
-				for i := 0; i < b.N; i++ {
-					s := keys[i&4095]
-					acc ^= hashalt.SerialString(unsafe.Pointer(&s), laneSeed)
-				}
-				laneSink ^= acc
-			})
-			b.Run("production HashString", func(b *testing.B) {
-				var acc uint64
-				for i := 0; i < b.N; i++ {
-					s := keys[i&4095]
-					acc ^= hashing.HashString(unsafe.Pointer(&s), laneSeed)
-				}
-				laneSink ^= acc
-			})
+func strThroughputLanes(size int) func() rtcompare.Candidate {
+	return func() rtcompare.Candidate {
+		keys := makeStrings(size, laneKeys)
+		return batch("HashString", func(n uint64) (acc uint64) {
+			for i := range n {
+				s := keys[i&laneMask]
+				acc ^= hashing.HashString(unsafe.Pointer(&s), laneSeed)
+			}
+			return acc
 		})
 	}
 }
 
-// BenchmarkHashLatency measures a chain in which each hash chooses the next
-// input, so nothing can overlap. This is the dependency chain the routines
-// differ in, and it is the number that bounds a lookup whose probe cannot
-// start until the hash is done.
-func BenchmarkHashLatency(b *testing.B) {
-	for _, size := range []int{8, 12, 16, 20, 24, 32, 64} {
-		keys := makeStrings(size, 4096)
-		b.Run(fmt.Sprintf("len=%d", size), func(b *testing.B) {
-			b.Run("serial baseline", func(b *testing.B) {
-				h := laneSeed
-				for i := 0; i < b.N; i++ {
-					s := keys[h&4095]
-					h = hashalt.SerialString(unsafe.Pointer(&s), laneSeed)
-				}
-				laneSink ^= h
-			})
-			b.Run("production HashString", func(b *testing.B) {
-				h := laneSeed
-				for i := 0; i < b.N; i++ {
-					s := keys[h&4095]
-					h = hashing.HashString(unsafe.Pointer(&s), laneSeed)
-				}
-				laneSink ^= h
-			})
+func strThroughputSerial(size int) func() rtcompare.Candidate {
+	return func() rtcompare.Candidate {
+		keys := makeStrings(size, laneKeys)
+		return batch("SerialString", func(n uint64) (acc uint64) {
+			for i := range n {
+				s := keys[i&laneMask]
+				acc ^= hashalt.SerialString(unsafe.Pointer(&s), laneSeed)
+			}
+			return acc
 		})
 	}
 }
 
-// BenchmarkFixedBlockLatency compares the fixed-size raw-block helpers, which
-// is the path a struct key takes. The 24-byte case is a three-field uint64
-// struct, the shape the suite measures as struct3x64.
-func BenchmarkFixedBlockLatency(b *testing.B) {
-	var k16 [16]byte
-	var k24 [24]byte
-	var k32 [32]byte
-
-	b.Run("16 bytes", func(b *testing.B) {
-		b.Run("serial baseline", func(b *testing.B) { benchFixed(b, unsafe.Pointer(&k16), hashalt.SerialBlock16) })
-		b.Run("production", func(b *testing.B) { benchFixed(b, unsafe.Pointer(&k16), hashing.HashAsByteArray[[16]byte]) })
-	})
-	b.Run("24 bytes", func(b *testing.B) {
-		b.Run("serial baseline", func(b *testing.B) { benchFixed(b, unsafe.Pointer(&k24), hashalt.SerialBlock24) })
-		b.Run("production", func(b *testing.B) { benchFixed(b, unsafe.Pointer(&k24), hashing.HashAsByteArray[[24]byte]) })
-	})
-	b.Run("32 bytes", func(b *testing.B) {
-		b.Run("serial baseline", func(b *testing.B) { benchFixed(b, unsafe.Pointer(&k32), hashalt.SerialBlock32) })
-		b.Run("production", func(b *testing.B) { benchFixed(b, unsafe.Pointer(&k32), hashing.HashAsByteArray[[32]byte]) })
-	})
+func strLatencyLanes(size int) func() rtcompare.Candidate {
+	return func() rtcompare.Candidate {
+		keys := makeStrings(size, laneKeys)
+		return batch("HashString", func(n uint64) uint64 {
+			h := laneSeed
+			for range n {
+				s := keys[h&laneMask]
+				h = hashing.HashString(unsafe.Pointer(&s), laneSeed)
+			}
+			return h
+		})
+	}
 }
 
-// benchFixed chains the hash into its own next seed, so the measurement is the
-// routine's latency rather than the loop's throughput.
-func benchFixed(b *testing.B, p unsafe.Pointer, h func(unsafe.Pointer, uint64) uint64) {
+func strLatencySerial(size int) func() rtcompare.Candidate {
+	return func() rtcompare.Candidate {
+		keys := makeStrings(size, laneKeys)
+		return batch("SerialString", func(n uint64) uint64 {
+			h := laneSeed
+			for range n {
+				s := keys[h&laneMask]
+				h = hashalt.SerialString(unsafe.Pointer(&s), laneSeed)
+			}
+			return h
+		})
+	}
+}
+
+// TestStringHashThroughput answers how much a set of string keys gains from the
+// lane-parallel byte hash when it looks up many unrelated keys.
+//
+// It compares hashing.HashString, the byte hash Set3 ships, against
+// hashalt.SerialString, the one-word-at-a-time routine it replaced, with
+// rtcompare across processes through lab/measure.
+//
+// For each key length, both hash the same 4096 strings in the same order; a
+// positive delta means the shipping routine is faster.
+func TestStringHashThroughput(t *testing.T) {
+	var pairs []multiproc.Pair
+	for _, size := range laneSizes {
+		pairs = append(pairs, measure.Pair(fmt.Sprintf("len=%d HashString vs SerialString", size),
+			strThroughputLanes(size), strThroughputSerial(size)))
+	}
+	measure.Run(t, pairs...)
+}
+
+// TestStringHashLatency answers the same question for a lookup that cannot
+// start probing before its hash is done.
+//
+// It is the latency counterpart of TestStringHashThroughput, and the
+// measurement behind the README's latency figures for string keys.
+//
+// Each hash selects the next string, so every hash waits for the one before; a
+// positive delta means the shipping routine is faster.
+func TestStringHashLatency(t *testing.T) {
+	var pairs []multiproc.Pair
+	for _, size := range laneSizes {
+		pairs = append(pairs, measure.Pair(fmt.Sprintf("len=%d HashString vs SerialString", size),
+			strLatencyLanes(size), strLatencySerial(size)))
+	}
+	measure.Run(t, pairs...)
+}
+
+// Fixed-block kernels: each chains the hash into its own next seed, so the
+// measurement is the routine's latency. One function per routine, because a
+// routine passed in as a value would be an indirect call.
+
+func blockCandidate[K any](name string, run func(p unsafe.Pointer, n uint64) uint64) func() rtcompare.Candidate {
+	return func() rtcompare.Candidate {
+		k := new(K)
+		return batch(name, func(n uint64) uint64 { return run(unsafe.Pointer(k), n) })
+	}
+}
+
+func lanes16(p unsafe.Pointer, n uint64) uint64 {
 	acc := laneSeed
-	for i := 0; i < b.N; i++ {
-		acc = h(p, acc)
+	for range n {
+		acc = hashing.HashAsByteArray[[16]byte](p, acc)
 	}
-	laneSink ^= acc
+	return acc
+}
+
+func serial16(p unsafe.Pointer, n uint64) uint64 {
+	acc := laneSeed
+	for range n {
+		acc = hashalt.SerialBlock16(p, acc)
+	}
+	return acc
+}
+
+func lanes24(p unsafe.Pointer, n uint64) uint64 {
+	acc := laneSeed
+	for range n {
+		acc = hashing.HashAsByteArray[[24]byte](p, acc)
+	}
+	return acc
+}
+
+func serial24(p unsafe.Pointer, n uint64) uint64 {
+	acc := laneSeed
+	for range n {
+		acc = hashalt.SerialBlock24(p, acc)
+	}
+	return acc
+}
+
+func lanes32(p unsafe.Pointer, n uint64) uint64 {
+	acc := laneSeed
+	for range n {
+		acc = hashing.HashAsByteArray[[32]byte](p, acc)
+	}
+	return acc
+}
+
+func serial32(p unsafe.Pointer, n uint64) uint64 {
+	acc := laneSeed
+	for range n {
+		acc = hashalt.SerialBlock32(p, acc)
+	}
+	return acc
+}
+
+// TestFixedBlockLatency answers how much faster a struct key of plain integers
+// hashes since the fixed-size block routines went lane-parallel.
+//
+// Such a struct is hashed as one block of memory by hashing.HashAsByteArray;
+// the comparison holds it against the unrolled serial helpers in lab/hashalt,
+// with rtcompare across processes through lab/measure. The 24-byte case is the
+// three-field uint64 struct the set suite measures as struct3x64.
+//
+// Each routine is chained into its own next seed; a positive delta means the
+// shipping routine is faster.
+func TestFixedBlockLatency(t *testing.T) {
+	measure.Run(t,
+		measure.Pair("16 bytes HashAsByteArray vs SerialBlock16",
+			blockCandidate[[16]byte]("HashAsByteArray", lanes16), blockCandidate[[16]byte]("SerialBlock16", serial16)),
+		measure.Pair("24 bytes HashAsByteArray vs SerialBlock24",
+			blockCandidate[[24]byte]("HashAsByteArray", lanes24), blockCandidate[[24]byte]("SerialBlock24", serial24)),
+		measure.Pair("32 bytes HashAsByteArray vs SerialBlock32",
+			blockCandidate[[32]byte]("HashAsByteArray", lanes32), blockCandidate[[32]byte]("SerialBlock32", serial32)),
+	)
 }

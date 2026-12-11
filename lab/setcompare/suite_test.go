@@ -20,6 +20,9 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/TomTonic/Set3/lab/measure"
+	"github.com/TomTonic/rtcompare/multiproc"
 )
 
 // TestWorkloadsAgree verifies that for every workload in the suite, the Set3
@@ -164,12 +167,19 @@ func TestBudgetPlannerStaysInsideItsBudget(t *testing.T) {
 // This is the entry point a maintainer runs on a quiet machine before updating
 // the performance section:
 //
-//	go test -tags set3lab -run TestCompareSuite -timeout 180m -v ./lab/setcompare
+//	go test -tags set3lab -run TestCompareSuite -timeout 0 -v ./lab/setcompare
 //
-// It takes 20 to 40 minutes at the defaults and rather longer with
-// SET3_CMP_HUGE=1. Under -short it runs a two-size, one-key-type schedule into
-// a temporary directory, which proves the whole pipeline still works without
-// pretending the numbers mean anything; that is what the weekly lab job runs.
+// Every timing comes from rtcompare across processes: SET3_CMP_PROCESSES child
+// processes, six by default, each measure every cell once with a fresh heap
+// layout, a shuffled cell order and an alternating build order, and the parent
+// pools them. The memory pass and the description of each cell — occupancy,
+// allocation, hash route — involve no timing and run once, in the parent,
+// after the children are done. That makes a full run take several times as
+// long as one process would, one to three hours at the defaults, which is the
+// price of numbers that survive a fresh start. Under -short it runs a
+// two-size, one-key-type schedule over four processes into a temporary
+// directory, which proves the whole pipeline still works without pretending
+// the numbers mean anything; that is what the weekly lab job runs.
 //
 // The test asserts almost nothing about the measurements themselves, which is
 // deliberate — a performance number is not a pass/fail property of the code,
@@ -177,28 +187,51 @@ func TestBudgetPlannerStaysInsideItsBudget(t *testing.T) {
 // fires on a busy machine. What it does assert is that the run produced rows,
 // that they were written, and that the suite did not silently skip everything.
 func TestCompareSuite(t *testing.T) {
-	if testing.CoverMode() != "" {
-		t.Skip("coverage instrumentation makes timing comparisons meaningless; run without -cover")
-	}
-
 	cfg, err := LoadConfig(testing.Short())
 	if err != nil {
 		t.Fatalf("configuration: %v", err)
 	}
+
+	var suites []func(*multiproc.Process) error
+	if !cfg.SkipRuntime {
+		suites = append(suites, RuntimeSuite(cfg))
+	}
+	if !cfg.SkipLoadCurve {
+		suites = append(suites, LoadCurveSuite(cfg))
+	}
+	started := time.Now()
+	var res multiproc.Results
+	if len(suites) > 0 {
+		opt := measure.ProcessOptions(t)
+		if !testing.Short() {
+			// Even, so that both build orders are equally represented.
+			n := cfg.Processes + cfg.Processes%2
+			opt.MinProcesses, opt.MaxProcesses, opt.Parallel = n, n, cfg.Parallel
+		}
+		opt.Progress = func(r multiproc.Results) {
+			t.Logf("[%6.0fs] %d processes done", time.Since(started).Seconds(), r.Processes)
+		}
+		res = measure.RunSuiteWith(t, opt, multiproc.Suites(suites...))
+		if res.Child {
+			return
+		}
+	} else if testing.CoverMode() != "" {
+		t.Skip("coverage instrumentation makes timing comparisons meaningless; run without -cover")
+	}
+
 	if testing.Short() && os.Getenv("SET3_CMP_OUT") == "" {
 		cfg.OutDir = t.TempDir()
 	}
 	t.Logf("configuration: %s", cfg)
 	t.Logf("output: %s", cfg.OutDir)
 
-	started := time.Now()
 	var runtimeRows []RuntimeResult
 	var memoryRows []MemoryResult
 	var curvePoints []LoadCurvePoint
-
 	if !cfg.SkipRuntime {
 		t.Log("=== runtime pass ===")
-		runtimeRows = MeasureRuntime(cfg, func(format string, args ...any) { t.Logf(format, args...) })
+		runtimeRows = DescribeRuntime(cfg)
+		PoolRuntime(runtimeRows, res, t.Logf)
 	}
 	if !cfg.SkipMemory {
 		t.Log("=== memory pass ===")
@@ -206,7 +239,8 @@ func TestCompareSuite(t *testing.T) {
 	}
 	if !cfg.SkipLoadCurve {
 		t.Log("=== load curve pass ===")
-		curvePoints = MeasureLoadCurve(cfg, func(format string, args ...any) { t.Logf(format, args...) })
+		curvePoints = DescribeLoadCurve(cfg)
+		PoolLoadCurve(curvePoints, res, t.Logf)
 	}
 
 	elapsed := time.Since(started)
@@ -216,6 +250,9 @@ func TestCompareSuite(t *testing.T) {
 	}
 
 	t.Logf("=== summary after %s ===", elapsed.Round(time.Second))
+	if len(suites) > 0 {
+		t.Logf("%d processes, %d at a time; precise as requested: %v", res.Processes, max(res.Parallel, 1), res.Precise)
+	}
 	if len(runtimeRows) > 0 {
 		t.Log("\n" + Summarize(runtimeRows))
 	}

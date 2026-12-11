@@ -17,47 +17,78 @@
 package setbench
 
 import (
-	"math/bits"
 	"math/rand"
 	"strconv"
 	"testing"
 
 	set3 "github.com/TomTonic/Set3"
+	"github.com/TomTonic/Set3/lab/measure"
+	"github.com/TomTonic/rtcompare"
+	"github.com/TomTonic/rtcompare/multiproc"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/stretchr/testify/assert"
 )
 
-func BenchmarkStringSets(b *testing.B) {
-	const keySz = 8
-	sizes := []int{16, 128, 1024, 8192, 131072}
-	for _, n := range sizes {
-		keys := genStringData(keySz, n)
-		b.Run("n="+strconv.Itoa(n), func(b *testing.B) {
-			b.Run("runtime Set", func(b *testing.B) {
-				benchmarkRuntimeSet(b, keys)
-			})
-			b.Run("swiss.Set", func(b *testing.B) {
-				benchmarkSwissSet(b, keys)
-			})
+// hitPair compares Set3.Contains with a map lookup over the same keys, all of
+// them present, in insertion order: the comparison the Go benchmarks here used
+// to make with one key type at a time, now made with rtcompare across
+// processes. Each side builds its own container from its own copy of keys.
+func hitPair[K comparable](name string, keys func() []K) multiproc.Pair {
+	return measure.Pair(name+" Set3 vs map",
+		func() rtcompare.Candidate {
+			k := keys()
+			s := set3.EmptyWithCapacity[K](uint32(len(k))) //nolint:gosec
+			for _, key := range k {
+				s.Add(key)
+			}
+			mask := uint64(len(k) - 1)
+			return rtcompare.Candidate{Name: "Set3", Batch: func(n uint64) {
+				var hits uint64
+				for i := range n {
+					if s.Contains(k[i&mask]) {
+						hits++
+					}
+				}
+				rtcompareSetSink += hits
+			}}
+		},
+		func() rtcompare.Candidate {
+			k := keys()
+			m := make(map[K]struct{}, len(k))
+			for _, key := range k {
+				m[key] = struct{}{}
+			}
+			mask := uint64(len(k) - 1)
+			return rtcompare.Candidate{Name: "map", Batch: func(n uint64) {
+				var hits uint64
+				for i := range n {
+					if _, ok := m[k[i&mask]]; ok {
+						hits++
+					}
+				}
+				rtcompareSetSink += hits
+			}}
 		})
-	}
 }
 
-func BenchmarkInt64Sets(b *testing.B) {
-	sizes := []int{16, 128, 1024, 8192, 131072, 524288}
-	for _, n := range sizes {
-		b.Run("n="+strconv.Itoa(n), func(b *testing.B) {
-			keys := generateInt64Data(n)
-			b.Run("runtime Set", func(b *testing.B) {
-				benchmarkRuntimeSet(b, keys)
-			})
-			b.Run("swiss.Set", func(b *testing.B) {
-				benchmarkSwissSet(b, keys)
-			})
-		})
+// TestRtcompare_LookupHitsBySize answers how a Set3 lookup that finds its key
+// compares with a map lookup as the set grows from sixteen elements to half a
+// million, for eight-byte strings and int64 keys.
+//
+// It is the setbench size sweep, formerly BenchmarkStringSets and
+// BenchmarkInt64Sets, measured with rtcompare across processes through
+// lab/measure. Sizes are powers of two, so that the key index is a mask.
+//
+// Every query hits; a positive delta means Set3 is faster.
+func TestRtcompare_LookupHitsBySize(t *testing.T) {
+	var pairs []multiproc.Pair
+	for _, n := range []int{16, 128, 1024, 8192, 131072} {
+		pairs = append(pairs, hitPair("string8 n="+strconv.Itoa(n), func() []string { return genStringData(8, n) }))
 	}
+	for _, n := range []int{16, 128, 1024, 8192, 131072, 524288} {
+		pairs = append(pairs, hitPair("int64 n="+strconv.Itoa(n), func() []int64 { return generateInt64Data(n) }))
+	}
+	measure.Run(t, pairs...)
 }
 
 func TestMemoryFootprintSet(t *testing.T) {
@@ -80,48 +111,6 @@ func TestMemoryFootprintSet(t *testing.T) {
 	t.Logf("mean size ratio: %.3f", mean(samples))
 }
 
-func benchmarkRuntimeSet[K comparable](b *testing.B, keys []K) {
-	n := uint32(len(keys))
-	mod := n - 1 // power of 2 fast modulus
-	require.Equal(b, 1, bits.OnesCount32(n))
-	m := make(map[K]K, n)
-	b.ResetTimer()
-	for _, k := range keys {
-		m[k] = k
-	}
-	var ok bool
-	for i := 0; i < b.N; i++ {
-		_, ok = m[keys[uint32(i)&mod]]
-	}
-	//	assert.True(b, ok)
-	for i := b.N; i < b.N*2; i++ {
-		_, ok = m[keys[uint32(i-b.N)&mod]]
-	}
-	assert.True(b, ok)
-	b.ReportAllocs()
-}
-
-func benchmarkSwissSet[K comparable](b *testing.B, keys []K) {
-	n := uint32(len(keys))
-	mod := n - 1 // power of 2 fast modulus
-	require.Equal(b, 1, bits.OnesCount32(n))
-	m := set3.EmptyWithCapacity[K](n)
-	b.ResetTimer()
-	for _, k := range keys {
-		m.Add(k)
-	}
-	var ok bool
-	for i := 0; i < b.N; i++ {
-		ok = m.Contains(keys[uint32(i)&mod])
-	}
-	//	assert.True(b, ok)
-	for i := b.N; i < b.N*2; i++ {
-		ok = m.Contains(keys[uint32(i-b.N)&mod])
-	}
-	assert.True(b, ok)
-	b.ReportAllocs()
-}
-
 // genStringData builds count random strings of the given size from a
 // deterministic source, so a benchmark run is reproducible.
 func genStringData(size, count int) (keys []string) {
@@ -139,11 +128,14 @@ func genStringData(size, count int) (keys []string) {
 	return
 }
 
+// generateInt64Data builds n distinct, increasing int64 keys from a
+// deterministic source, so that both candidates of a comparison get the same.
 func generateInt64Data(n int) (data []int64) {
+	src := rand.New(rand.NewSource(int64(n)))
 	data = make([]int64, n)
 	var x int64
 	for i := range data {
-		x += rand.Int63n(128) + 1
+		x += src.Int63n(128) + 1
 		data[i] = x
 	}
 	return

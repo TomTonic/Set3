@@ -1,9 +1,11 @@
 //go:build set3lab
 
-// Package setbench holds the long-running measurements of Set3 against Go's
-// native map[T]struct{}: the fill and lookup series behind the charts in
-// README.md, the memory footprint survey, the rtcompare A/B/B/A comparison,
-// and a randomised operation mix used for CPU profiling.
+// Package setbench holds the older measurements of Set3 against Go's native
+// map[T]struct{}: lookup and insert/delete comparisons over five key routes
+// and a lookup sweep over sizes, all measured with rtcompare across processes
+// through lab/measure; the historical fill and lookup series behind the older
+// charts (see setvsmap_test.go for why they are not comparisons); the memory
+// footprint survey; and a randomised operation mix used for CPU profiling.
 //
 // Runtimes are measured in minutes, so most entry points skip themselves
 // unless explicitly unskipped or run without -short. nativemap.go exists only

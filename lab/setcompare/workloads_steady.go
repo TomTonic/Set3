@@ -81,14 +81,19 @@ func buildLookupWorkload[T comparable](w *Workload, mk keyMaker[T], size int, hi
 		w.Set3LoadFactor = measureSet3Load(members, size, capacity)
 	}
 
-	s := set3.EmptyWithCapacity[T](capacity)
-	for _, k := range members {
-		s.Add(k)
-	}
-	m := make(map[T]struct{}, size)
-	for _, k := range members {
-		m[k] = struct{}{}
-	}
+	var s *set3.Set3[T]
+	var m map[T]struct{}
+	inBuildOrder(func() {
+		s = set3.EmptyWithCapacity[T](capacity)
+		for _, k := range members {
+			s.Add(k)
+		}
+	}, func() {
+		m = make(map[T]struct{}, size)
+		for _, k := range members {
+			m[k] = struct{}{}
+		}
+	})
 
 	w.ItemsPerOp = 1
 	w.Allocating = false
@@ -198,13 +203,24 @@ func warmToSteadyState(w *Workload, ops int) {
 func buildChurnFreshWorkload[T comparable](w *Workload, mk keyMaker[T], size int) *Workload {
 	window := uint64(size) //nolint:gosec
 
-	s := set3.EmptyWithCapacity[T](uint32(size)) //nolint:gosec
-	m := make(map[T]struct{}, size)
-	for i := range window {
-		k := mk(memberDomain + i)
-		s.Add(k)
-		m[k] = struct{}{}
+	initial := make([]T, window)
+	for i := range initial {
+		initial[i] = mk(memberDomain + uint64(i)) //nolint:gosec
 	}
+	var s *set3.Set3[T]
+	var m map[T]struct{}
+	inBuildOrder(func() {
+		s = set3.EmptyWithCapacity[T](uint32(size)) //nolint:gosec
+		for _, k := range initial {
+			s.Add(k)
+		}
+	}, func() {
+		m = make(map[T]struct{}, size)
+		for _, k := range initial {
+			m[k] = struct{}{}
+		}
+	})
+	initial = nil
 
 	w.ItemsPerOp = 1
 	// The table allocates once while it settles from the presized capacity into
@@ -275,12 +291,19 @@ func buildSlidingWindowWorkload[T comparable](w *Workload, mk keyMaker[T], size 
 	ringMask := uint64(ringLen - 1)
 	window := uint64(size)
 
-	s := set3.EmptyWithCapacity[T](uint32(size)) //nolint:gosec
-	m := make(map[T]struct{}, size)
-	for i := range size {
-		s.Add(ring[i])
-		m[ring[i]] = struct{}{}
-	}
+	var s *set3.Set3[T]
+	var m map[T]struct{}
+	inBuildOrder(func() {
+		s = set3.EmptyWithCapacity[T](uint32(size)) //nolint:gosec
+		for i := range size {
+			s.Add(ring[i])
+		}
+	}, func() {
+		m = make(map[T]struct{}, size)
+		for i := range size {
+			m[ring[i]] = struct{}{}
+		}
+	})
 
 	w.ItemsPerOp = 1
 	w.Allocating = false
@@ -366,12 +389,19 @@ func buildMixedIndexWorkload[T comparable](w *Workload, mk keyMaker[T], size int
 	script := buildMixedScript(1<<16, size)
 	scriptMask := uint64(len(script) - 1)
 
-	s := set3.EmptyWithCapacity[T](uint32(size)) //nolint:gosec
-	m := make(map[T]struct{}, size)
-	for i := range size {
-		s.Add(ring[i])
-		m[ring[i]] = struct{}{}
-	}
+	var s *set3.Set3[T]
+	var m map[T]struct{}
+	inBuildOrder(func() {
+		s = set3.EmptyWithCapacity[T](uint32(size)) //nolint:gosec
+		for i := range size {
+			s.Add(ring[i])
+		}
+	}, func() {
+		m = make(map[T]struct{}, size)
+		for i := range size {
+			m[ring[i]] = struct{}{}
+		}
+	})
 
 	w.ItemsPerOp = 1
 	w.Allocating = false

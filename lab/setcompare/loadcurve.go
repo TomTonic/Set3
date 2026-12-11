@@ -19,9 +19,12 @@ package setcompare
 import (
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 
 	set3 "github.com/TomTonic/Set3"
 	"github.com/TomTonic/rtcompare"
+	"github.com/TomTonic/rtcompare/multiproc"
 )
 
 // The load curve is the measurement this whole comparison was missing.
@@ -118,116 +121,90 @@ type LoadCurvePoint struct {
 	Note string
 }
 
-// MeasureLoadCurve runs the load-curve pass over the configured key types, at
-// the sizes in cfg.LoadCurveSizes.
-//
-// One cell is one (key type, size): the native map is measured once, then Set3
-// is measured at each occupancy in loadCurveTargets and compared against it.
-// logf receives one line per point.
-func MeasureLoadCurve(cfg Config, logf func(format string, args ...any)) []LoadCurvePoint {
-	var out []LoadCurvePoint
-	for _, keyType := range cfg.KeyTypes {
-		for _, size := range cfg.LoadCurveSizes {
-			out = append(out, loadCurveCell(cfg, keyType, size, logf)...)
-		}
-	}
-	return out
+// loadCurveName identifies one Set3 point's comparison across processes.
+func loadCurveName(keyType string, size int, target float64) string {
+	return fmt.Sprintf("loadcurve/%s/%d/%.4f", keyType, size, target)
 }
 
-// loadCurveCell dispatches on the key type, as the other passes do.
-func loadCurveCell(cfg Config, keyType string, size int, logf func(string, ...any)) []LoadCurvePoint {
-	switch keyType {
-	case keyTypeUint64:
-		return loadCurveFor(cfg, keyType, size, makeUint64Key, logf)
-	case keyTypeString:
-		return loadCurveFor(cfg, keyType, size, makeStringKey, logf)
-	case keyTypeStruct:
-		return loadCurveFor(cfg, keyType, size, makeTenantKey, logf)
-	case keyTypeMixed:
-		return loadCurveFor(cfg, keyType, size, makeEventKey, logf)
+// loadCurveCell is one (key type, size) of the load-curve pass.
+type loadCurveCell struct {
+	keyType string
+	size    int
+}
+
+func loadCurveCells(cfg Config) []loadCurveCell {
+	var cells []loadCurveCell
+	for _, keyType := range cfg.KeyTypes {
+		for _, size := range cfg.LoadCurveSizes {
+			cells = append(cells, loadCurveCell{keyType, size})
+		}
+	}
+	return cells
+}
+
+// LoadCurveSuite is what one process of the load-curve pass does: for every
+// cell, compare Set3 at each occupancy in loadCurveTargets against the native
+// map, and record each report under the point's name. It shuffles the cells
+// and keeps the build order RuntimeSuite set, for the same reasons.
+func LoadCurveSuite(cfg Config) func(*multiproc.Process) error {
+	return func(p *multiproc.Process) error {
+		mapBuiltFirst = p.Index%2 == 1
+		cells := loadCurveCells(cfg)
+		p.Rand().Shuffle(len(cells), func(i, j int) { cells[i], cells[j] = cells[j], cells[i] })
+		for _, c := range cells {
+			var err error
+			switch c.keyType {
+			case keyTypeUint64:
+				err = measureLoadCurve(cfg, p, c, makeUint64Key)
+			case keyTypeString:
+				err = measureLoadCurve(cfg, p, c, makeStringKey)
+			case keyTypeStruct:
+				err = measureLoadCurve(cfg, p, c, makeTenantKey)
+			case keyTypeMixed:
+				err = measureLoadCurve(cfg, p, c, makeEventKey)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "process %d: load curve %s n=%d: %v\n", p.Index, c.keyType, c.size, err)
+			}
+		}
+		return nil
+	}
+}
+
+// measureLoadCurve measures one cell's points. Both containers are built anew
+// for every point, in the process's build order, so that the map is not always
+// the older allocation.
+func measureLoadCurve[T comparable](cfg Config, p *multiproc.Process, c loadCurveCell, mk keyMaker[T]) error {
+	members := buildKeys(mk, memberDomain, c.size)
+	queries := mixedQueries(members, buildKeys(mk, missDomain, c.size), 0.30, queryStreamLen(c.size))
+	for _, target := range loadCurveTargets {
+		capacity := set3CapacityForSlots(float64(c.size) / target)
+		var s *set3.Set3[T]
+		var m map[T]struct{}
+		inBuildOrder(func() {
+			s = set3.EmptyWithCapacity[T](capacity)
+			for _, k := range members {
+				s.Add(k)
+			}
+		}, func() {
+			m = make(map[T]struct{}, c.size)
+			for _, k := range members {
+				m[k] = struct{}{}
+			}
+		})
+		report, err := compareLookups(cfg, c.keyType, s, m, queries)
+		s, m = nil, nil
+		runtime.GC()
+		if err != nil {
+			return err
+		}
+		p.Record(loadCurveName(c.keyType, c.size, target), report)
 	}
 	return nil
 }
 
-// loadCurveFor measures one cell: the map once, then Set3 at every target.
-func loadCurveFor[T comparable](cfg Config, keyType string, size int, mk keyMaker[T], logf func(string, ...any)) []LoadCurvePoint {
-	members := buildKeys(mk, memberDomain, size)
-	misses := buildKeys(mk, missDomain, size)
-	queries := mixedQueries(members, misses, 0.30, queryStreamLen(size))
-	defer func() { members, misses, queries = nil, nil, nil }()
-
-	nativeMap := make(map[T]struct{}, size)
-	for _, k := range members {
-		nativeMap[k] = struct{}{}
-	}
-	mapBytes, _, _ := measureOnce(func() any {
-		m := make(map[T]struct{}, size)
-		for _, k := range members {
-			m[k] = struct{}{}
-		}
-		return m
-	}, members)
-
-	var points []LoadCurvePoint
-	var mapCosts []float64
-	for _, target := range loadCurveTargets {
-		p, mapNs := loadCurvePoint(cfg, keyType, size, target, members, queries, nativeMap)
-		points = append(points, p)
-		if mapNs > 0 {
-			mapCosts = append(mapCosts, mapNs)
-		}
-		logf("%-11s n=%-9d load %.2f (asked %.2f)  %7.2f B/elem  %6.2f ns/lookup  vs map %+6.1f%% [%+.1f,%+.1f] floor %.2f%% %v%s",
-			p.KeyType, p.Size, p.Load, p.TargetLoad, p.BytesPerElement, p.NsPerLookup,
-			p.DeltaPct, p.CILowPct, p.CIHighPct, p.NoiseFloorPct, p.Resolved, noteSuffix(p.Note))
-	}
-
-	// The map's cost is the median of what the interleaved runs measured for it,
-	// one per Set3 point. Taking it from those runs rather than from a separate
-	// measurement is what makes the two columns of a row comparable: they were
-	// measured against each other, alternating, on the same machine state.
-	reference := LoadCurvePoint{
-		KeyType:         keyType,
-		Size:            size,
-		Impl:            "map",
-		Load:            loadFactor(mapBytes, bytesPerSlotNativeMap[T](), size),
-		BytesPerElement: mapBytes / float64(size),
-		NsPerLookup:     median(mapCosts),
-	}
-	logf("%-11s n=%-9d load %.2f              %7.2f B/elem  %6.2f ns/lookup  (the reference, median of %d interleaved runs)",
-		"map", size, reference.Load, reference.BytesPerElement, reference.NsPerLookup, len(mapCosts))
-
-	// The reference goes first so the CSV reads as "here is the point, here is
-	// the curve against it".
-	return append([]LoadCurvePoint{reference}, points...)
-}
-
-// loadCurvePoint measures Set3 at one occupancy against the native map.
-func loadCurvePoint[T comparable](
-	cfg Config, keyType string, size int, target float64,
-	members, queries []T, nativeMap map[T]struct{},
-) (LoadCurvePoint, float64) {
-	capacity := set3CapacityForSlots(float64(size) / target)
-	s := set3.EmptyWithCapacity[T](capacity)
-	for _, k := range members {
-		s.Add(k)
-	}
-	set3Bytes, _, _ := measureOnce(func() any {
-		fresh := set3.EmptyWithCapacity[T](capacity)
-		for _, k := range members {
-			fresh.Add(k)
-		}
-		return fresh
-	}, members)
-
-	p := LoadCurvePoint{
-		KeyType:         keyType,
-		Size:            size,
-		Impl:            "Set3",
-		TargetLoad:      target,
-		Load:            loadFactor(set3Bytes, bytesPerSlotSet3[T](), size),
-		BytesPerElement: set3Bytes / float64(size),
-	}
-
+// compareLookups compares membership queries against s and against m.
+func compareLookups[T comparable](cfg Config, keyType string, s *set3.Set3[T], m map[T]struct{}, queries []T) (rtcompare.Report, error) {
 	mask := uint64(len(queries) - 1)
 	var posSet, posMap uint64
 	set3Candidate := rtcompare.Candidate{
@@ -249,7 +226,7 @@ func loadCurvePoint[T comparable](
 		Batch: func(n uint64) {
 			pos, acc := posMap, uint64(0)
 			for range n {
-				if _, ok := nativeMap[queries[pos&mask]]; ok {
+				if _, ok := m[queries[pos&mask]]; ok {
 					acc++
 				}
 				pos++
@@ -267,7 +244,6 @@ func loadCurvePoint[T comparable](
 	}
 	step, _, _ := planBudget(float64(targetBatchDuration.Nanoseconds()), cfg.Budget, cfg.Resamples)
 	opt.Repeats = step.repeats
-
 	report, err := rtcompare.Compare(set3Candidate, mapCandidate, rtcompare.CompareOptions{
 		Collect:        opt,
 		ValidationRuns: step.validationRuns,
@@ -275,21 +251,127 @@ func loadCurvePoint[T comparable](
 		Resamples:      cfg.Resamples,
 	})
 	if err != nil {
-		p.Note = "rtcompare: " + err.Error()
-		return p, 0
+		return report, fmt.Errorf("rtcompare: %w", err)
 	}
-	p.NsPerLookup = report.NsPerOpA
-	p.DeltaPct = report.Estimate.Delta * 100
-	p.CILowPct = report.Estimate.Low * 100
-	p.CIHighPct = report.Estimate.High * 100
-	p.NoiseFloorPct = report.NoiseFloor * 100
-	p.Resolved = report.Resolved
-	p.Note = joinNotes(p.Note, joinWarnings(report.Warnings))
+	return report, nil
+}
 
-	// The map's cost from this same interleaved run, returned so the caller can
-	// build the reference point out of measurements that alternated with the
-	// Set3 ones rather than a separate run at a different moment.
-	return p, report.NsPerOpB
+// DescribeLoadCurve returns every point of the pass with its memory figures and
+// without timings: per cell the native map's reference point first, then Set3
+// at each target. Retained memory is not a noisy quantity, so it is measured
+// once, in the parent, after the processes are done. PoolLoadCurve adds the
+// timings.
+func DescribeLoadCurve(cfg Config) []LoadCurvePoint {
+	var out []LoadCurvePoint
+	for _, c := range loadCurveCells(cfg) {
+		switch c.keyType {
+		case keyTypeUint64:
+			out = append(out, describeLoadCurve(c, makeUint64Key)...)
+		case keyTypeString:
+			out = append(out, describeLoadCurve(c, makeStringKey)...)
+		case keyTypeStruct:
+			out = append(out, describeLoadCurve(c, makeTenantKey)...)
+		case keyTypeMixed:
+			out = append(out, describeLoadCurve(c, makeEventKey)...)
+		}
+	}
+	return out
+}
+
+func describeLoadCurve[T comparable](c loadCurveCell, mk keyMaker[T]) []LoadCurvePoint {
+	members := buildKeys(mk, memberDomain, c.size)
+	mapBytes, _, _ := measureOnce(func() any {
+		m := make(map[T]struct{}, c.size)
+		for _, k := range members {
+			m[k] = struct{}{}
+		}
+		return m
+	}, members)
+	// The reference goes first so the CSV reads as "here is the point, here is
+	// the curve against it".
+	out := []LoadCurvePoint{{
+		KeyType:         c.keyType,
+		Size:            c.size,
+		Impl:            "map",
+		Load:            loadFactor(mapBytes, bytesPerSlotNativeMap[T](), c.size),
+		BytesPerElement: mapBytes / float64(c.size),
+	}}
+	for _, target := range loadCurveTargets {
+		capacity := set3CapacityForSlots(float64(c.size) / target)
+		set3Bytes, _, _ := measureOnce(func() any {
+			fresh := set3.EmptyWithCapacity[T](capacity)
+			for _, k := range members {
+				fresh.Add(k)
+			}
+			return fresh
+		}, members)
+		out = append(out, LoadCurvePoint{
+			KeyType:         c.keyType,
+			Size:            c.size,
+			Impl:            "Set3",
+			TargetLoad:      target,
+			Load:            loadFactor(set3Bytes, bytesPerSlotSet3[T](), c.size),
+			BytesPerElement: set3Bytes / float64(c.size),
+		})
+	}
+	return out
+}
+
+// PoolLoadCurve fills the timing columns of the points from the pooled results
+// and logs one line per point.
+//
+// A Set3 point carries the median over processes of its own per-process cost
+// and the pooled comparison against the map. The map's reference point carries
+// the median of every cost measured for it, across all targets and processes:
+// those runs alternated with the Set3 ones on the same machine state, which is
+// what makes the two columns of a row comparable.
+func PoolLoadCurve(points []LoadCurvePoint, res multiproc.Results, logf func(format string, args ...any)) {
+	byName := make(map[string]multiproc.Comparison, len(res.Comparisons))
+	for _, c := range res.Comparisons {
+		byName[c.Name] = c
+	}
+	type cellKey struct {
+		keyType string
+		size    int
+	}
+	mapCosts := map[cellKey][]float64{}
+	for i := range points {
+		p := &points[i]
+		if p.Impl != "Set3" {
+			continue
+		}
+		c, ok := byName[loadCurveName(p.KeyType, p.Size, p.TargetLoad)]
+		if !ok || c.Pooled.Processes == 0 {
+			p.Note = joinNotes(p.Note, "fewer than three processes measured this point")
+			continue
+		}
+		var a []float64
+		var warnings []string
+		for _, r := range c.Reports {
+			a = append(a, r.NsPerOpA)
+			warnings = append(warnings, r.Warnings...)
+			k := cellKey{p.KeyType, p.Size}
+			mapCosts[k] = append(mapCosts[k], r.NsPerOpB)
+		}
+		p.NsPerLookup = rtcompare.Median(a)
+		p.DeltaPct, p.CILowPct, p.CIHighPct = c.Pooled.Delta*100, c.Pooled.Low*100, c.Pooled.High*100
+		p.NoiseFloorPct = c.Pooled.NoiseFloor * 100
+		p.Resolved = c.Pooled.Resolved
+		p.Note = joinNotes(p.Note, joinWarnings(append(c.Pooled.Warnings, distinct(warnings)...)))
+	}
+	for i := range points {
+		p := &points[i]
+		if p.Impl == "map" {
+			costs := mapCosts[cellKey{p.KeyType, p.Size}]
+			p.NsPerLookup = median(costs)
+			logf("%-11s n=%-9d load %.2f              %7.2f B/elem  %6.2f ns/lookup  (the reference, median of %d interleaved runs)",
+				"map", p.Size, p.Load, p.BytesPerElement, p.NsPerLookup, len(costs))
+			continue
+		}
+		logf("%-11s n=%-9d load %.2f (asked %.2f)  %7.2f B/elem  %6.2f ns/lookup  vs map %+6.1f%% [%+.1f,%+.1f] floor %.2f%% %v%s",
+			p.KeyType, p.Size, p.Load, p.TargetLoad, p.BytesPerElement, p.NsPerLookup,
+			p.DeltaPct, p.CILowPct, p.CIHighPct, p.NoiseFloorPct, p.Resolved, noteSuffix(p.Note))
+	}
 }
 
 // joinWarnings renders rtcompare's warnings as one field.

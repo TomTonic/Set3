@@ -41,10 +41,9 @@ var runtimeHeader = []string{
 	"set3_load_factor", "map_load_factor",
 	"set3_ns", "map_ns",
 	"delta_pct", "ci_low_pct", "ci_high_pct", "level", "noise_floor_pct", "resolved",
-	"repeats", "validation_runs", "inner_loops", "block_length", "autocorrelation", "tie_rate",
-	"drift_p_set3", "drift_p_map",
+	"repeats", "validation_runs", "processes", "spread_pct", "inflation", "bias_pct",
 	"set3_alloc_bytes", "map_alloc_bytes", "set3_mallocs", "map_mallocs",
-	"skipped", "seconds", "note",
+	"skipped", "note",
 }
 
 // memoryHeader names every column of memory.csv.
@@ -147,11 +146,10 @@ func runtimeRowsToRecords(rows []RuntimeResult) [][]string {
 			f(r.Set3LoadFactor, 4), f(r.MapLoadFactor, 4),
 			f(r.Set3NsPerItem, 4), f(r.MapNsPerItem, 4),
 			f(r.DeltaPct, 3), f(r.CILowPct, 3), f(r.CIHighPct, 3), f(r.Level, 3), f(r.NoiseFloorPct, 4), b(r.Resolved),
-			strconv.Itoa(r.Repeats), strconv.Itoa(r.ValidationRuns), strconv.FormatUint(r.InnerLoops, 10),
-			strconv.Itoa(r.BlockLength), f(r.Autocorrelation, 4), f(r.TieRate, 4),
-			f(r.DriftPSet3, 4), f(r.DriftPMap, 4),
+			strconv.Itoa(r.Repeats), strconv.Itoa(r.ValidationRuns),
+			strconv.Itoa(r.Processes), f(r.SpreadPct, 3), f(r.Inflation, 3), f(r.BiasPct, 3),
 			f(r.Set3AllocBytesPerItem, 3), f(r.MapAllocBytesPerItem, 3), f(r.Set3MallocsPerItem, 5), f(r.MapMallocsPerItem, 5),
-			b(r.Skipped), f(r.Seconds, 1), clean(r.Note),
+			b(r.Skipped), clean(r.Note),
 		})
 	}
 	return out

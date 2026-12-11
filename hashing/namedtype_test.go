@@ -58,38 +58,3 @@ func TestPointerKindsAreHashed(t *testing.T) {
 	require.Equal(t, hc.Hash(ch1), hc.Hash(ch1))
 	require.NotEqual(t, hc.Hash(ch1), hc.Hash(ch2))
 }
-
-func BenchmarkNamedU64(b *testing.B) {
-	h := MakeRuntimeHasher[namedU64](0x1234)
-	var s uint64
-	for i := 0; b.Loop(); i++ {
-		s += h.Hash(namedU64(i))
-	}
-	benchSink = s
-}
-
-func BenchmarkPlainU64(b *testing.B) {
-	h := MakeRuntimeHasher[uint64](0x1234)
-	var s uint64
-	for i := 0; b.Loop(); i++ {
-		s += h.Hash(uint64(i))
-	}
-	benchSink = s
-}
-
-// benchFallbackKey is deliberately not handled by any specialized path: the
-// interface field forces GenerateHashFunction to bail out, so the maphash
-// fallback is used.
-type benchFallbackKey struct {
-	A uint64
-	B any
-}
-
-func BenchmarkFallbackMaphashPath(b *testing.B) {
-	h := MakeRuntimeHasher[benchFallbackKey](0x1234)
-	var s uint64
-	for i := 0; b.Loop(); i++ {
-		s += h.Hash(benchFallbackKey{A: uint64(i), B: i})
-	}
-	benchSink = s
-}

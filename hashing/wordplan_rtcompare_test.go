@@ -19,29 +19,35 @@
 // lab/ because it measures buildWordClosure against buildClosureFromOps, and
 // both are package-internal. The alternative was a hand-written replica of the
 // chain in lab/hashalt, which would have been a baseline nobody could check
-// against what the generator actually emits.
+// against what the generator actually emits. It measures through lab/measure
+// like every other lab comparison; nothing in the default build sees that
+// import.
 //
 // Run it with:
 //
-//	go test -tags set3lab -run TestRtcompare_WordPath -v ./hashing
+//	go test -tags set3lab -run TestRtcompare_WordPathVsChain -v ./hashing
 package hashing
 
 import (
 	"fmt"
-	"math"
 	"reflect"
-	"runtime"
-	"runtime/debug"
 	"testing"
 	"unsafe"
 
+	"github.com/TomTonic/Set3/lab/measure"
 	"github.com/TomTonic/rtcompare"
+	"github.com/TomTonic/rtcompare/multiproc"
 )
 
 var rtWordSink uint64
 
+// rtWordValues is how many distinct values of a shape each candidate cycles
+// through: enough that the hashed data is not one cache line the branch
+// predictor has memorised, few enough to stay in L1 for the largest shape.
+const rtWordValues = 256
+
 // rtWordShapes are the type shapes the comparison covers. Each must take the
-// word path, which buildBothForShape checks.
+// word path, which wordPathCandidate checks.
 func rtWordShapes() []struct {
 	name string
 	typ  reflect.Type
@@ -58,6 +64,7 @@ func rtWordShapes() []struct {
 		{"6xfloat64", reflect.ArrayOf(6, f64)},
 		{"8xfloat64", reflect.ArrayOf(8, f64)},
 		{"3xfloat32", reflect.ArrayOf(3, f32)},
+		{"4xfloat32", reflect.ArrayOf(4, f32)},
 		{"6xfloat32", reflect.ArrayOf(6, f32)},
 		{"8xfloat32", reflect.ArrayOf(8, f32)},
 		{"2xcomplex128", reflect.TypeOf(wpComplex2{})},
@@ -66,180 +73,81 @@ func rtWordShapes() []struct {
 	}
 }
 
-// buildBothForShape returns the word closure and the chain closure the
-// generator builds for ty, plus a pointer to a value of that type.
-func buildBothForShape(t *testing.T, ty reflect.Type) (words, chain HashFunction, p unsafe.Pointer) {
-	t.Helper()
-	ops := mergeByteBlocks(flattenTypeOps(ty, 0))
-	words = buildWordClosure(ops)
-	if words == nil {
-		t.Fatalf("%s does not take the word path; the comparison would be chain against chain", ty)
-	}
-	chain = buildClosureFromOps(ops)
+// wordPathCandidate builds one of the two closures the generator can build for
+// ty — the word closure when words is true, the seed-threading chain otherwise
+// — together with its own rtWordValues distinct values of ty, and returns a
+// candidate that hashes them in turn. The closure is called through the
+// HashFunction value, exactly as Set3 calls it.
+func wordPathCandidate(t *testing.T, ty reflect.Type, words bool) func() rtcompare.Candidate {
+	return func() rtcompare.Candidate {
+		ops := mergeByteBlocks(flattenTypeOps(ty, 0))
+		fn, name := buildWordClosure(ops), "words"
+		if fn == nil {
+			t.Fatalf("%s does not take the word path; the comparison would be chain against chain", ty)
+		}
+		if !words {
+			fn, name = buildClosureFromOps(ops), "chain"
+		}
 
-	v := reflect.New(ty)
-	fillForHashing(v.Elem())
-	return words, chain, v.UnsafePointer()
+		values := reflect.New(reflect.ArrayOf(rtWordValues, ty)).Elem()
+		for i := range rtWordValues {
+			fillForHashing(values.Index(i), i)
+		}
+		base, size := values.Addr().UnsafePointer(), ty.Size()
+		const seed = uint64(0x243f6a8885a308d3)
+
+		return rtcompare.Candidate{Name: name, Batch: func(n uint64) {
+			var acc uint64
+			for i := range n {
+				acc ^= fn(unsafe.Add(base, uintptr(i%rtWordValues)*size), seed)
+			}
+			rtWordSink ^= acc
+		}}
+	}
 }
 
-// fillForHashing puts distinguishable, finite values into every field.
-func fillForHashing(v reflect.Value) {
+// fillForHashing puts finite values into every field that differ from one
+// salt to the next, so that every value of a candidate's table is distinct.
+func fillForHashing(v reflect.Value, salt int) {
 	switch v.Kind() {
 	case reflect.Float32, reflect.Float64:
-		v.SetFloat(1.5)
+		v.SetFloat(1.5 + float64(salt))
 	case reflect.Complex64, reflect.Complex128:
-		v.SetComplex(complex(1.5, -2.5))
+		v.SetComplex(complex(1.5+float64(salt), -2.5))
 	case reflect.String:
-		v.SetString("vienna")
+		v.SetString(fmt.Sprintf("vienna%04d", salt))
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v.SetInt(11)
+		v.SetInt(int64(11 + salt%100))
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v.SetUint(11)
+		v.SetUint(uint64(11 + salt%100))
 	case reflect.Array:
 		for i := range v.Len() {
-			fillForHashing(v.Index(i))
-			if v.Index(i).CanFloat() {
-				v.Index(i).SetFloat(float64(i) + 1.5)
-			}
+			fillForHashing(v.Index(i), salt*v.Len()+i)
 		}
 	case reflect.Struct:
 		for i := range v.NumField() {
-			fillForHashing(v.Field(i))
+			fillForHashing(v.Field(i), salt*v.NumField()+i)
 		}
 	}
 }
 
-// runHashes calls fn count times over the same value, threading the result so
-// that nothing can be folded away.
-func runHashes(fn HashFunction, p unsafe.Pointer, seed, count uint64) uint64 {
-	h := seed
-	for range count {
-		h ^= fn(p, seed)
-	}
-	return h
-}
-
-// TestRtcompare_WordPathVsChain measures the two closures the generator can
-// build for one type, ABBA-interleaved so that neither side owns a particular
-// stretch of the machine's behaviour, and reports the paired bootstrap
-// confidence rather than a single ratio.
+// TestRtcompare_WordPathVsChain answers how much faster a struct key holding
+// floats hashes since the generator mixes its fields as words instead of
+// threading each field's hash into the next as a seed.
+//
+// It belongs to the hash generator in package hashing, which builds one of the
+// two closures for every struct or array element type that holds floats. Both
+// are built here for the same types and compared with rtcompare across
+// processes through lab/measure.
+//
+// For every shape, both closures hash the same 256 distinct values in the same
+// order; a positive delta means the word path is faster. It asserts nothing
+// about who wins, only that every shape takes the word path.
 func TestRtcompare_WordPathVsChain(t *testing.T) {
-	if testing.CoverMode() != "" {
-		t.Skip("coverage instrumentation perturbs hot paths; run without -cover")
-	}
-
-	const (
-		repeats        = 401
-		rounds         = 1_000_000
-		precisionLevel = 10_000
-		seed           = uint64(0x243f6a8885a308d3)
-	)
-	speedups := []float64{0.05, 0.10, 0.20, 0.30, 0.40, 0.50}
-
-	fmt.Printf("\nRTCOMPARE word path vs seed-threading chain\n")
-	fmt.Printf("  repeats=%d rounds=%d precisionLevel=%d\n\n", repeats, rounds, precisionLevel)
-
+	var pairs []multiproc.Pair
 	for _, shape := range rtWordShapes() {
-		words, chain, p := buildBothForShape(t, shape.typ)
-
-		// Warm both sides before the first timed round.
-		rtWordSink ^= runHashes(words, p, seed, 4096)
-		rtWordSink ^= runHashes(chain, p, seed, 4096)
-
-		timesWords := make([]float64, 0, repeats)
-		timesChain := make([]float64, 0, repeats)
-
-		gcval := debug.SetGCPercent(-1)
-		debug.SetGCPercent(gcval)
-
-		for i := range uint64(repeats) {
-			var dWords, dChain int64
-			measure := func(fn HashFunction) int64 {
-				runtime.GC()
-				debug.SetGCPercent(-1)
-				t0 := rtcompare.SampleTime()
-				rtWordSink ^= runHashes(fn, p, seed, rounds)
-				t1 := rtcompare.SampleTime()
-				debug.SetGCPercent(gcval)
-				return rtcompare.DiffTimeStamps(t0, t1)
-			}
-			if i%2 == 0 {
-				dWords = measure(words)
-				dChain = measure(chain)
-			} else {
-				dChain = measure(chain)
-				dWords = measure(words)
-			}
-			timesWords = append(timesWords, float64(dWords)/float64(rounds))
-			timesChain = append(timesChain, float64(dChain)/float64(rounds))
-		}
-		debug.SetGCPercent(gcval)
-
-		reportWordPathPair(t, shape.name, timesChain, timesWords, speedups, precisionLevel)
+		pairs = append(pairs, measure.Pair(shape.name+" words vs chain",
+			wordPathCandidate(t, shape.typ, true), wordPathCandidate(t, shape.typ, false)))
 	}
-}
-
-// reportWordPathPair prints the paired summary for one shape. A is the chain,
-// B is the word path, so the interesting direction is B faster than A.
-func reportWordPathPair(t *testing.T, name string, timesChain, timesWords, speedups []float64, precisionLevel uint64) {
-	t.Helper()
-
-	logRatio := make([]float64, 0, len(timesChain))
-	wordsOverChain := make([]float64, 0, len(timesChain))
-	ones := make([]float64, 0, len(timesChain))
-	for i := range timesChain {
-		a, b := timesChain[i], timesWords[i]
-		if a <= 0 || b <= 0 {
-			t.Fatalf("%s: invalid sample at pair %d: chain=%g words=%g", name, i, a, b)
-		}
-		lr := math.Log(b) - math.Log(a)
-		logRatio = append(logRatio, lr)
-		wordsOverChain = append(wordsOverChain, math.Exp(lr))
-		ones = append(ones, 1.0)
-	}
-
-	// CompareSamples asks "is the first sample set at least X% faster", and
-	// faster means smaller, so the ratio to hand it is words/chain — below one
-	// exactly when the word path wins.
-	faster, err := rtcompare.CompareSamples(wordsOverChain, ones, speedups, precisionLevel)
-	if err != nil {
-		t.Fatalf("%s: rtcompare.CompareSamples failed: %v", name, err)
-	}
-
-	medChain := rtcompare.Median(timesChain)
-	medWords := rtcompare.Median(timesWords)
-	medLR := rtcompare.Median(logRatio)
-	meanLR, _, sdLR := meanVarStd(logRatio)
-
-	fmt.Printf("  %-18s chain %7.3f ns  words %7.3f ns   words are %.1f%% faster (median), %.1f%% (geometric mean)\n",
-		name, medChain, medWords,
-		(1-math.Exp(medLR))*100, (1-math.Exp(meanLR))*100)
-	fmt.Printf("  %-18s paired log-ratio median=%.6f mean=%.6f sd=%.6f\n", "", medLR, meanLR, sdLR)
-	fmt.Printf("  %-18s confidence the word path is faster by at least:", "")
-	for _, r := range faster {
-		fmt.Printf(" %.0f%%->%.1f%%", r.Threshold*100, r.Confidence*100)
-	}
-	fmt.Printf("\n\n")
-
-	t.Logf("%s: chain %.3f ns, words %.3f ns, median ratio %.4f", name, medChain, medWords, math.Exp(medLR))
-}
-
-// meanVarStd is rtcompare.Statistics as it was up to rtcompare v0.6.0: mean,
-// population variance and standard deviation. A local copy, because this file
-// lives in the hashing package and must not import lab/ code.
-func meanVarStd(data []float64) (mean, variance, stddev float64) {
-	if len(data) == 0 {
-		return 0, -1, -1
-	}
-	n := float64(len(data))
-	var sum float64
-	for _, v := range data {
-		sum += v
-	}
-	mean = sum / n
-	for _, v := range data {
-		variance += (v - mean) * (v - mean)
-	}
-	variance /= n
-	return mean, variance, math.Sqrt(variance)
+	measure.Run(t, pairs...)
 }

@@ -98,6 +98,12 @@ type quantizationOutcome struct {
 // the one this suite uses, and at the hundredfold-tighter one hashperf needed.
 // If the batch length mattered, the three answers would disagree.
 //
+// Unlike the suite itself, this runs in one process, and on purpose: it does
+// not compare Set3 with the map but one batch length with another, on the same
+// cell. Holding one heap layout fixed across all the lengths is what isolates
+// the length; a layout effect is a constant offset here, the same at every
+// length, and cannot fake a dependence on it.
+//
 // The comparison allows for the fact that a confidence interval covers
 // sampling uncertainty only: two intervals are required to overlap once each
 // has been widened by its own noise floor, which is the part of the

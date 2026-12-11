@@ -274,7 +274,7 @@ by +22 … +28% and +30 … +46%.
 ![Set3 vs map[string]struct{}](lab/results/setcompare/speedup-string.svg)
 
 About half the cost of a small-set string lookup is the hash itself, and
-`BenchmarkStringHashRoutes` in the suite puts the routine these charts were
+`TestStringHashRoutes` in the suite put the routine these charts were
 measured with at 3.93 ns against the runtime's 3.55 ns for a 20-byte key. That
 gap is small; what dominated it before was a serial dependency chain of widening
 multiplies — an N-word key cost 2N multiplies that the processor could not

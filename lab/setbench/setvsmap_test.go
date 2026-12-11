@@ -29,6 +29,23 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// This file is the historical part of setbench, kept runnable because the
+// charts in lab/results/benchresult.txt came from it. Nothing here is a
+// comparison the lab stands behind today, and none of it should be quoted as
+// one:
+//
+//   - TestSet3Fill, TestNativeMapFill, TestSet3Find and TestNativeMapFind time
+//     Set3 and the map in separate runs, one after the other in one process,
+//     so machine drift and heap layout land on one side only. They produce
+//     absolute series for those charts, not a verdict.
+//   - BenchmarkSearchDataDriver and BenchmarkSet3FindVariance measure one side
+//     each — the query driver's own cost and Set3's spread across seeds — and
+//     compare nothing.
+//
+// For Set3 against the map, use lab/setcompare, or TestRtcompare_Set3_vs_NativeMap
+// and TestRtcompare_LookupHitsBySize in this package: rtcompare across
+// processes, both sides interleaved.
+
 type searchDataDriver struct {
 	rng       *rtcompare.DPRNG
 	setValues []uint64

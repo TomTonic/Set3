@@ -39,8 +39,8 @@ go test ./... -cover    # Run tests with coverage
 golangci-lint run       # Run linter — covers lab/ too, the tag is in .golangci.yml
 
 go build -tags set3lab ./...            # compile lab/ as well
-go test -tags set3lab -short ./lab/...  # run every lab suite, cheap paths only
-go test -tags set3lab ./lab/...         # the full experiments: hours
+go test -tags set3lab -short ./...      # run every lab suite, cheap paths only
+go test -tags set3lab ./...             # the full experiments: hours
 ```
 
 `go vet ./...` reports one known finding, `unsafeptr` in
@@ -101,6 +101,11 @@ comment explaining *why* the helper exists is expected.
 - Maintain at least 98% statement coverage; the coverage workflow enforces it.
 - Run `go test ./... -race` before submitting changes.
 - Fuzz tests are welcome for functions that parse external input.
+- Runtime comparisons are made with rtcompare across processes, through
+  `lab/measure` (or `workload.Suite` for structures modified while measured),
+  never with Go benchmarks, `time.Now` loops or a single in-process run. They
+  belong in `lab/` behind the tag. See "How the lab measures runtime" in
+  `lab/README.md`.
 
 ### Test Documentation
 

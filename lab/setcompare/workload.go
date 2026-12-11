@@ -36,6 +36,26 @@ var sink uint64
 // ignore the value.
 func SinkValue() uint64 { return sink }
 
+// mapBuiltFirst is this process's build order for the workloads that populate
+// their containers before measuring. Whichever container is built second lands
+// in different memory, and rtcompare's multiproc measurements show the second
+// one consistently a few percent faster for that alone. RuntimeSuite alternates
+// it by process index, so that pooling over processes averages the effect out
+// instead of handing it to one side; a single process leaves it false.
+var mapBuiltFirst bool
+
+// inBuildOrder runs the two construction steps in this process's build order.
+// Builders put everything that allocates for one container into its step.
+func inBuildOrder(set3Side, mapSide func()) {
+	if mapBuiltFirst {
+		mapSide()
+		set3Side()
+		return
+	}
+	set3Side()
+	mapSide()
+}
+
 // Workload is one comparable pair of batch functions, ready to hand to
 // rtcompare, together with everything the report needs to describe it.
 //

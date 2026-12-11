@@ -19,11 +19,13 @@ package setcompare
 import (
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/TomTonic/rtcompare"
+	"github.com/TomTonic/rtcompare/multiproc"
 )
 
 // RuntimeResult is one measured cell: one workload, one key type, one size,
@@ -59,14 +61,20 @@ type RuntimeResult struct {
 	NoiseFloorPct float64
 	Resolved      bool
 
-	Repeats         int
-	ValidationRuns  int
-	InnerLoops      uint64
-	BlockLength     int
-	Autocorrelation float64
-	TieRate         float64
-	DriftPSet3      float64
-	DriftPMap       float64
+	// Repeats and ValidationRuns are the ladder rung the cell was planned at.
+	// Each process plans for itself from its own pilot run, so a process may
+	// have run a neighbouring rung.
+	Repeats        int
+	ValidationRuns int
+
+	// Processes is how many processes the pooled figures rest on. SpreadPct is
+	// how far the processes' deltas scatter, in percentage points; Inflation is
+	// how many times wider that is than a single process's interval would
+	// claim; BiasPct is the systematic harness bias the A/A runs showed.
+	Processes int
+	SpreadPct float64
+	Inflation float64
+	BiasPct   float64
 
 	Set3AllocBytesPerItem float64
 	MapAllocBytesPerItem  float64
@@ -75,7 +83,6 @@ type RuntimeResult struct {
 
 	Skipped bool
 	Note    string
-	Seconds float64
 }
 
 // budgetStep is one admissible (validation runs, repeats) pair. The ladder is
@@ -104,85 +111,237 @@ var budgetLadder = []budgetStep{
 	{4, 25}, {2, 25}, {2, 11},
 }
 
-// runtimeRunner measures one cell at a time and accumulates the rows.
-type runtimeRunner struct {
-	cfg      Config
-	logf     func(format string, args ...any)
-	results  []RuntimeResult
-	started  time.Time
-	cellsRun int
+// runtimeCell is one (scenario, key type, size) the configuration selects.
+type runtimeCell struct {
+	info    scenarioInfo
+	keyType string
+	size    int
 }
 
-// MeasureRuntime runs the whole runtime pass and returns one row per cell.
-//
-// It builds each workload, measures it, and releases it before moving on, so
-// that peak memory is one cell rather than the whole schedule. Cells that would
-// exceed Config.HardCap even at the cheapest setting are recorded as skipped
-// with their estimated cost; a cell whose measurement fails is recorded with
-// the error in its Note. Neither aborts the run, because a 30-minute suite that
-// throws away 29 minutes of good rows over one bad cell is not useful.
-//
-// logf receives one line per cell as it completes.
-func MeasureRuntime(cfg Config, logf func(format string, args ...any)) []RuntimeResult {
-	r := &runtimeRunner{cfg: cfg, logf: logf, started: time.Now()}
+// name identifies the cell's comparison across processes.
+func (c runtimeCell) name() string {
+	return fmt.Sprintf("runtime/%s/%s/%d", c.info.name, c.keyType, c.size)
+}
+
+// runtimeCells lists the cells the configuration selects, in catalogue order.
+func runtimeCells(cfg Config) []runtimeCell {
+	var cells []runtimeCell
 	for _, info := range Workloads {
 		if !cfg.wantsScenario(info.name) {
 			continue
 		}
 		for _, keyType := range cfg.KeyTypes {
 			for _, size := range cfg.Sizes {
-				if !info.appliesTo(keyType, size) {
-					continue
+				if info.appliesTo(keyType, size) && cfg.wantsCell(info.name, keyType, size) {
+					cells = append(cells, runtimeCell{info, keyType, size})
 				}
-				if !cfg.wantsCell(info.name, keyType, size) {
-					continue
-				}
-				r.measureCell(info, keyType, size)
 			}
 		}
 	}
-	return r.results
+	return cells
 }
 
-// measureCell builds, measures and releases one workload.
-func (r *runtimeRunner) measureCell(info scenarioInfo, keyType string, size int) {
-	started := time.Now()
-	w, err := newWorkload(info.name, keyType, size)
+// RuntimeSuite is what one process of the runtime pass does: measure every
+// cell once with rtcompare and record its report under the cell's name, for
+// multiproc to pool across processes.
+//
+// The process index decides the build order (see mapBuiltFirst) and the
+// process's generator shuffles the order of the cells, so that neither a
+// container nor a cell owns a particular stretch of the machine's behaviour
+// across the run. Each cell is built, measured and released before the next,
+// so that peak memory is one cell rather than the whole schedule.
+//
+// A cell that would exceed Config.HardCap even at the cheapest setting, or
+// whose measurement fails, records nothing; the parent reports it as skipped.
+// Neither aborts the process, because a run that throws away hours of good
+// cells over one bad one is not useful. A failure is written to stderr, which
+// multiproc passes through to the parent.
+func RuntimeSuite(cfg Config) func(*multiproc.Process) error {
+	return func(p *multiproc.Process) error {
+		mapBuiltFirst = p.Index%2 == 1
+		cells := runtimeCells(cfg)
+		p.Rand().Shuffle(len(cells), func(i, j int) { cells[i], cells[j] = cells[j], cells[i] })
+		for _, c := range cells {
+			report, err := measureCellOnce(cfg, c)
+			switch {
+			case err != nil:
+				fmt.Fprintf(os.Stderr, "process %d: %s: %v\n", p.Index, c.name(), err)
+			case report != nil:
+				p.Record(c.name(), *report)
+			}
+		}
+		return nil
+	}
+}
+
+// measureCellOnce builds, measures and releases one cell. It returns a nil
+// report for a cell that is over the hard cap.
+func measureCellOnce(cfg Config, c runtimeCell) (*rtcompare.Report, error) {
+	w, err := newWorkload(c.info.name, c.keyType, c.size)
 	if err != nil {
-		r.record(RuntimeResult{Scenario: info.name, KeyType: keyType, Size: size, Skipped: true, Note: err.Error()})
+		return nil, err
+	}
+	defer releaseWorkload(w)
+
+	collect := collectOptionsFor(w)
+	step, ok := planCell(cfg, w, collect)
+	if !ok {
+		return nil, nil
+	}
+	collect.Repeats = step.repeats
+	set3Candidate, mapCandidate := w.candidates()
+	report, err := rtcompare.Compare(set3Candidate, mapCandidate, rtcompare.CompareOptions{
+		Collect:        collect,
+		ValidationRuns: step.validationRuns,
+		Level:          cfg.Level,
+		Resamples:      cfg.Resamples,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("rtcompare: %w", err)
+	}
+	return &report, nil
+}
+
+// releaseWorkload drops a cell's containers and collects them. The next cell
+// allocates its own key material before it measures anything; handing it a
+// heap still full of this one's containers would charge this cell's garbage to
+// that cell's first batches.
+func releaseWorkload(w *Workload) {
+	w.Release()
+	runtime.GC()
+}
+
+// planCell picks the cell's ladder rung from a pilot run, and reports false
+// for a cell that does not fit Config.HardCap even at the cheapest rung.
+func planCell(cfg Config, w *Workload, collect rtcompare.CollectOptions) (budgetStep, bool) {
+	batchNs := estimateBatchNs(collect, pilotOpNs(w))
+	step, estimate, fits := planBudget(batchNs, cfg.Budget, cfg.Resamples)
+	return step, fits || estimate <= cfg.HardCap
+}
+
+// DescribeRuntime builds every cell once, without timing it, and returns one
+// row per cell carrying everything about it that is not a timing: the unit,
+// the occupancies, the hash route, what one operation allocates, and the
+// ladder rung the cell is planned at. PoolRuntime adds the timings.
+//
+// It runs in the parent after the processes have finished, so that nothing it
+// allocates is in the heap of a measurement. A cell over the hard cap is
+// marked skipped here with its estimated cost.
+func DescribeRuntime(cfg Config) []RuntimeResult {
+	var rows []RuntimeResult
+	for _, c := range runtimeCells(cfg) {
+		rows = append(rows, describeCell(cfg, c))
+	}
+	return rows
+}
+
+// describeCell builds one cell and records everything but its timing.
+func describeCell(cfg Config, c runtimeCell) RuntimeResult {
+	res := RuntimeResult{Scenario: c.info.name, KeyType: c.keyType, Size: c.size, Level: cfg.Level}
+	w, err := newWorkload(c.info.name, c.keyType, c.size)
+	if err != nil {
+		res.Skipped, res.Note = true, err.Error()
+		return res
+	}
+	defer releaseWorkload(w)
+
+	res.Unit, res.ItemsPerOp, res.RawBlockHash = w.Unit, w.ItemsPerOp, w.RawBlockHash
+	res.Set3LoadFactor, res.MapLoadFactor = w.Set3LoadFactor, w.MapLoadFactor
+
+	collect := collectOptionsFor(w)
+	pilotNs := pilotOpNs(w)
+	step, estimate, fits := planBudget(estimateBatchNs(collect, pilotNs), cfg.Budget, cfg.Resamples)
+	if !fits && estimate > cfg.HardCap {
+		res.Skipped = true
+		res.Note = fmt.Sprintf("estimated %.0fs at the cheapest setting, over the %v hard cap", estimate.Seconds(), cfg.HardCap)
+		return res
+	}
+	res.Repeats, res.ValidationRuns = step.repeats, step.validationRuns
+	measureAllocations(w, &res, allocProbeOps(pilotNs))
+	auditAllocationFlag(w, &res)
+	return res
+}
+
+// PoolRuntime fills the timing columns of the rows from the pooled results of
+// the processes, and logs one line per row.
+//
+// A row that no process recorded — over the hard cap there, or failed — is
+// marked skipped. The ns columns are the medians over the processes of each
+// candidate's per-process median, per item; the delta, its interval, the noise
+// floor and the verdict are rtcompare's pooled ones.
+func PoolRuntime(rows []RuntimeResult, res multiproc.Results, logf func(format string, args ...any)) {
+	byName := make(map[string]multiproc.Comparison, len(res.Comparisons))
+	for _, c := range res.Comparisons {
+		byName[c.Name] = c
+	}
+	for i := range rows {
+		r := &rows[i]
+		if !r.Skipped {
+			info, _ := scenarioByName(r.Scenario)
+			c, ok := byName[runtimeCell{info, r.KeyType, r.Size}.name()]
+			if ok && c.Pooled.Processes > 0 {
+				fillFromPooled(r, c)
+			} else {
+				r.Skipped = true
+				r.Note = joinNotes(r.Note, "fewer than three processes measured this cell")
+			}
+		}
+		logRow(logf, *r)
+	}
+}
+
+// fillFromPooled copies the pooled comparison into a row.
+func fillFromPooled(r *RuntimeResult, c multiproc.Comparison) {
+	var a, b []float64
+	var warnings []string
+	for _, rep := range c.Reports {
+		a = append(a, rep.NsPerOpA)
+		b = append(b, rep.NsPerOpB)
+		warnings = append(warnings, rep.Warnings...)
+	}
+	p := c.Pooled
+	r.Set3NsPerItem = rtcompare.Median(a) / r.ItemsPerOp
+	r.MapNsPerItem = rtcompare.Median(b) / r.ItemsPerOp
+	r.DeltaPct, r.CILowPct, r.CIHighPct = p.Delta*100, p.Low*100, p.High*100
+	r.Level = p.Level
+	r.NoiseFloorPct = p.NoiseFloor * 100
+	r.Resolved = p.Resolved
+	r.Processes = p.Processes
+	r.SpreadPct = p.SpreadBetween * 100
+	r.Inflation = p.Inflation
+	r.BiasPct = p.Bias * 100
+	// Appended, not assigned: the row may already carry a note from the
+	// allocation audit, which is at least as worth reading as a warning.
+	r.Note = joinNotes(r.Note, strings.Join(append(p.Warnings, distinct(warnings)...), "; "))
+}
+
+// distinct drops repeated warnings, which every process tends to raise alike.
+func distinct(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// logRow logs one row.
+func logRow(logf func(format string, args ...any), res RuntimeResult) {
+	if res.Skipped {
+		logf("%-15s %-11s n=%-9d SKIPPED: %s", res.Scenario, res.KeyType, res.Size, res.Note)
 		return
 	}
-	defer func() {
-		w.Release()
-		// The next cell allocates its own key material before it measures
-		// anything. Handing it a heap still full of this one's containers
-		// would charge this cell's garbage to that cell's first batches.
-		runtime.GC()
-	}()
-
-	res := r.compareWorkload(w)
-	res.Seconds = time.Since(started).Seconds()
-	r.record(res)
-}
-
-// record appends a row and logs it.
-func (r *runtimeRunner) record(res RuntimeResult) {
-	r.results = append(r.results, res)
-	r.cellsRun++
-	switch {
-	case res.Skipped:
-		r.logf("[%6.1fs] %-15s %-11s n=%-9d SKIPPED: %s",
-			time.Since(r.started).Seconds(), res.Scenario, res.KeyType, res.Size, res.Note)
-	default:
-		verdict := "unresolved"
-		if res.Resolved {
-			verdict = "resolved"
-		}
-		r.logf("[%6.1fs] %-15s %-11s n=%-9d Set3 %8.2f vs map %8.2f %-18s  %+6.1f%% [%+.1f%%,%+.1f%%] floor %.2f%% %s%s",
-			time.Since(r.started).Seconds(), res.Scenario, res.KeyType, res.Size,
-			res.Set3NsPerItem, res.MapNsPerItem, res.Unit,
-			res.DeltaPct, res.CILowPct, res.CIHighPct, res.NoiseFloorPct, verdict, noteSuffix(res.Note))
+	verdict := "unresolved"
+	if res.Resolved {
+		verdict = "resolved"
 	}
+	logf("%-15s %-11s n=%-9d Set3 %8.2f vs map %8.2f %-18s  %+6.1f%% [%+.1f%%,%+.1f%%] floor %.2f%% over %d processes %s%s",
+		res.Scenario, res.KeyType, res.Size,
+		res.Set3NsPerItem, res.MapNsPerItem, res.Unit,
+		res.DeltaPct, res.CILowPct, res.CIHighPct, res.NoiseFloorPct, res.Processes, verdict, noteSuffix(res.Note))
 }
 
 func noteSuffix(note string) string {
@@ -190,75 +349,6 @@ func noteSuffix(note string) string {
 		return ""
 	}
 	return " | " + note
-}
-
-// compareWorkload runs the rtcompare protocol on one workload.
-func (r *runtimeRunner) compareWorkload(w *Workload) RuntimeResult {
-	res := RuntimeResult{
-		Scenario:       w.Scenario,
-		KeyType:        w.KeyType,
-		Size:           w.Size,
-		Unit:           w.Unit,
-		ItemsPerOp:     w.ItemsPerOp,
-		RawBlockHash:   w.RawBlockHash,
-		Set3LoadFactor: w.Set3LoadFactor,
-		MapLoadFactor:  w.MapLoadFactor,
-		Level:          r.cfg.Level,
-	}
-
-	collect := collectOptionsFor(w)
-	pilotNs := pilotOpNs(w)
-	batchNs := estimateBatchNs(collect, pilotNs)
-	step, estimate, fits := planBudget(batchNs, r.cfg.Budget, r.cfg.Resamples)
-	if !fits && estimate > r.cfg.HardCap {
-		res.Skipped = true
-		res.Note = fmt.Sprintf("estimated %.0fs at the cheapest setting, over the %v hard cap", estimate.Seconds(), r.cfg.HardCap)
-		return res
-	}
-	collect.Repeats = step.repeats
-	res.Repeats = step.repeats
-	res.ValidationRuns = step.validationRuns
-
-	measureAllocations(w, &res, allocProbeOps(pilotNs))
-	auditAllocationFlag(w, &res)
-
-	set3Candidate, mapCandidate := w.candidates()
-	report, err := rtcompare.Compare(set3Candidate, mapCandidate, rtcompare.CompareOptions{
-		Collect:        collect,
-		ValidationRuns: step.validationRuns,
-		Level:          r.cfg.Level,
-		Resamples:      r.cfg.Resamples,
-	})
-	if err != nil {
-		res.Skipped = true
-		res.Note = "rtcompare: " + err.Error()
-		return res
-	}
-	fillFromReport(&res, report, w.ItemsPerOp)
-	return res
-}
-
-// fillFromReport copies the parts of a Report that belong in a CSV row and
-// converts per-operation costs into per-item ones.
-func fillFromReport(res *RuntimeResult, report rtcompare.Report, itemsPerOp float64) {
-	res.Set3NsPerItem = report.NsPerOpA / itemsPerOp
-	res.MapNsPerItem = report.NsPerOpB / itemsPerOp
-	res.DeltaPct = report.Estimate.Delta * 100
-	res.CILowPct = report.Estimate.Low * 100
-	res.CIHighPct = report.Estimate.High * 100
-	res.Level = report.Estimate.Level
-	res.NoiseFloorPct = report.NoiseFloor * 100
-	res.Resolved = report.Resolved
-	res.InnerLoops = report.ValidationA.InnerLoops
-	res.BlockLength = report.BlockLength
-	res.Autocorrelation = report.Autocorrelation
-	res.TieRate = math.Max(report.ValidationA.TieRate, report.ValidationB.TieRate)
-	res.DriftPSet3 = report.DriftA.PValue
-	res.DriftPMap = report.DriftB.PValue
-	// Appended, not assigned: the row may already carry a note from the
-	// allocation audit, which runs before the comparison and is at least as
-	// worth reading as a drift warning.
-	res.Note = joinNotes(res.Note, strings.Join(report.Warnings, "; "))
 }
 
 // joinNotes concatenates two note fragments, either of which may be empty.

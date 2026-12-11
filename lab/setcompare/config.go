@@ -122,6 +122,20 @@ type Config struct {
 	// Tag is an optional label written into the CSV header, e.g. a Go version
 	// or "pgo". SET3_CMP_TAG.
 	Tag string
+
+	// Processes is how many processes measure every cell; their results are
+	// pooled. SET3_CMP_PROCESSES. It is a fixed count rather than multiproc's
+	// adaptive one, because with a hundred cells the noisiest one would decide
+	// the length of the whole run. At least four, which pool; six by default;
+	// an odd count is rounded up so that both build orders are represented
+	// equally.
+	Processes int
+
+	// Parallel is how many of those processes run at the same time.
+	// SET3_CMP_PARALLEL. One, the default, measures a quiet machine; more is
+	// faster and measures a loaded one, whose results must not be compared
+	// with a serial run's. See multiproc.Options.Parallel.
+	Parallel int
 }
 
 // LoadConfig builds a Config from the environment, falling back to the
@@ -138,7 +152,7 @@ type Config struct {
 func LoadConfig(short bool) (Config, error) {
 	cfg := Config{
 		OutDir:         envString("SET3_CMP_OUT", "../results/setcompare"),
-		Budget:         envDuration("SET3_CMP_BUDGET", 30*time.Second),
+		Budget:         envDuration("SET3_CMP_BUDGET", 15*time.Second),
 		HardCap:        envDuration("SET3_CMP_HARDCAP", 300*time.Second),
 		Sizes:          []int{SizeL1, SizeL2, SizeL3, SizeRAM},
 		LoadCurveSizes: []int{SizeL2, SizeRAM},
@@ -147,6 +161,8 @@ func LoadConfig(short bool) (Config, error) {
 		Level:          envFloat("SET3_CMP_LEVEL", 0.95),
 		MemRepeats:     int(envUint("SET3_CMP_MEM_REPEATS", 7)), //nolint:gosec
 		Tag:            envString("SET3_CMP_TAG", ""),
+		Processes:      int(envUint("SET3_CMP_PROCESSES", 6)), //nolint:gosec
+		Parallel:       int(envUint("SET3_CMP_PARALLEL", 1)),  //nolint:gosec
 	}
 	if envBool("SET3_CMP_HUGE", false) {
 		cfg.Sizes = append(cfg.Sizes, SizeHuge)
@@ -219,6 +235,12 @@ func (c Config) validate() error {
 	if c.Budget <= 0 || c.HardCap < c.Budget {
 		return fmt.Errorf("budget %v / hard cap %v is not a usable pair", c.Budget, c.HardCap)
 	}
+	if c.Processes < 4 {
+		return fmt.Errorf("%d processes cannot be pooled; four is the fewest a two-way build order allows", c.Processes)
+	}
+	if c.Parallel < 1 {
+		return fmt.Errorf("parallel %d must be at least 1", c.Parallel)
+	}
 	return nil
 }
 
@@ -239,8 +261,8 @@ func (c Config) wantsScenario(name string) bool {
 // and the CSV header, so a recorded result can be traced back to what produced
 // it.
 func (c Config) String() string {
-	return fmt.Sprintf("sizes=%v curveSizes=%v keys=%v scenarios=%v budget=%v hardcap=%v resamples=%d level=%.2f memRepeats=%d tag=%q",
-		c.Sizes, c.LoadCurveSizes, c.KeyTypes, c.Scenarios, c.Budget, c.HardCap, c.Resamples, c.Level, c.MemRepeats, c.Tag)
+	return fmt.Sprintf("sizes=%v curveSizes=%v keys=%v scenarios=%v budget=%v hardcap=%v resamples=%d level=%.2f memRepeats=%d processes=%d parallel=%d tag=%q",
+		c.Sizes, c.LoadCurveSizes, c.KeyTypes, c.Scenarios, c.Budget, c.HardCap, c.Resamples, c.Level, c.MemRepeats, c.Processes, c.Parallel, c.Tag)
 }
 
 func parseInts(raw string) ([]int, error) {
