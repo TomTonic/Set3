@@ -179,3 +179,27 @@ func (x *XorShift32Star) Uint32() uint32 {
 	x.State = s
 	return s * 0x9E3779B9 // xorshift32*
 }
+
+// Statistics returns the mean, the population variance and the standard
+// deviation of data, or (0, -1, -1) for an empty slice.
+//
+// It is the function rtcompare exported as rtcompare.Statistics up to v0.6.0,
+// with identical semantics; rtcompare v0.7 dropped it. The hand-rolled AB/BA
+// summaries in hashperf and setbench print these figures, so they keep their
+// meaning across the upgrade.
+func Statistics(data []float64) (mean, variance, stddev float64) {
+	if len(data) == 0 {
+		return 0, -1, -1
+	}
+	n := float64(len(data))
+	var sum float64
+	for _, v := range data {
+		sum += v
+	}
+	mean = sum / n
+	for _, v := range data {
+		variance += (v - mean) * (v - mean)
+	}
+	variance /= n
+	return mean, variance, math.Sqrt(variance)
+}

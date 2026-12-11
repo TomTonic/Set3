@@ -101,7 +101,7 @@ func TestDistributionQuality_SM_vs_WHdet_32bit(t *testing.T) {
 		t.Fatalf("CompareSamples failed: %v", err)
 	}
 	for _, r := range res1 {
-		t.Logf("  SM ≥ %.2f%% better: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100, r.Confidence*100)
+		t.Logf("  SM ≥ %.2f%% better: %.3f%%", r.Threshold*100, r.Confidence*100)
 	}
 
 	t.Logf("--- RelStdDev: WHdet (A) vs SM (B) ---")
@@ -110,7 +110,7 @@ func TestDistributionQuality_SM_vs_WHdet_32bit(t *testing.T) {
 		t.Fatalf("CompareSamples failed: %v", err)
 	}
 	for _, r := range res2 {
-		t.Logf("  WHdet ≥ %.2f%% better: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100, r.Confidence*100)
+		t.Logf("  WHdet ≥ %.2f%% better: %.3f%%", r.Threshold*100, r.Confidence*100)
 	}
 
 	t.Logf("--- MaxDev: SM (A) vs WHdet (B) ---")
@@ -119,7 +119,7 @@ func TestDistributionQuality_SM_vs_WHdet_32bit(t *testing.T) {
 		t.Fatalf("CompareSamples failed: %v", err)
 	}
 	for _, r := range res3 {
-		t.Logf("  SM ≥ %.2f%% better: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100, r.Confidence*100)
+		t.Logf("  SM ≥ %.2f%% better: %.3f%%", r.Threshold*100, r.Confidence*100)
 	}
 
 	t.Logf("--- MaxDev: WHdet (A) vs SM (B) ---")
@@ -128,6 +128,6 @@ func TestDistributionQuality_SM_vs_WHdet_32bit(t *testing.T) {
 		t.Fatalf("CompareSamples failed: %v", err)
 	}
 	for _, r := range res4 {
-		t.Logf("  WHdet ≥ %.2f%% better: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100, r.Confidence*100)
+		t.Logf("  WHdet ≥ %.2f%% better: %.3f%%", r.Threshold*100, r.Confidence*100)
 	}
 }

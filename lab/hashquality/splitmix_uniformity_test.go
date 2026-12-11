@@ -385,7 +385,7 @@ func TestCompareWh64Splitmix64_MultiBuckets(t *testing.T) {
 			t.Fatalf("expected at least 1 result from CompareSamples for %s", name)
 		}
 		for _, r := range results {
-			t.Logf("Compare %s: gain=%.3f -> confidence=%.4f", name, r.RelativeSpeedupSampleAvsSampleB, r.Confidence)
+			t.Logf("Compare %s: gain=%.3f -> confidence=%.4f", name, r.Threshold, r.Confidence)
 		}
 	}
 

@@ -54,8 +54,8 @@ func Test32BitHasherPerformanceComparison(t *testing.T) {
 		timesSplitmix = append(timesSplitmix, float64(rtcompare.DiffTimeStamps(t3, t4))/float64(innerLoops))
 	}
 
-	mWh32 := rtcompare.QuickMedian(timesWh32)
-	mSplitmix := rtcompare.QuickMedian(timesSplitmix)
+	mWh32 := rtcompare.Median(timesWh32)
+	mSplitmix := rtcompare.Median(timesSplitmix)
 	t.Logf("x=%d", x)
 	t.Logf("median call (wh32)=%.1f ns, (splitmix64)=%.1f ns", mWh32, mSplitmix)
 
@@ -72,10 +72,10 @@ func Test32BitHasherPerformanceComparison(t *testing.T) {
 		t.Fatalf("expected at least 1 result from CompareSamples, got %d", len(results))
 	}
 	for _, r := range results {
-		t.Logf("Speedup ≥ %.2f%% → Confidence: %.3f%%\n", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		t.Logf("Speedup ≥ %.2f%% → Confidence: %.3f%%\n", r.Threshold*100.0, r.Confidence*100.0)
 	}
 	res := results[0]
 	if res.Confidence < minConfidence {
-		t.Fatalf("expected confidence >= %.2f for speedup %.1f, got %.3f", minConfidence, res.RelativeSpeedupSampleAvsSampleB, res.Confidence)
+		t.Fatalf("expected confidence >= %.2f for speedup %.1f, got %.3f", minConfidence, res.Threshold, res.Confidence)
 	}
 }

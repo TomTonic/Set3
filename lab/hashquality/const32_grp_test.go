@@ -95,7 +95,7 @@ func TestHashingCompare32BitConstantsForSplitMixGroupCountBuckets_Fast(t *testin
 			}
 			t.Logf("StdDev %s (A) vs %s (B):", constNames[i], constNames[j])
 			for _, r := range results {
-				t.Logf("  A ≥ %2.2f%% better: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+				t.Logf("  A ≥ %2.2f%% better: %.3f%%", r.Threshold*100.0, r.Confidence*100.0)
 			}
 		}
 	}
@@ -112,7 +112,7 @@ func TestHashingCompare32BitConstantsForSplitMixGroupCountBuckets_Fast(t *testin
 			}
 			t.Logf("MaxDev %s (A) vs %s (B):", constNames[i], constNames[j])
 			for _, r := range results {
-				t.Logf("  A ≥ %2.2f%% better: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+				t.Logf("  A ≥ %2.2f%% better: %.3f%%", r.Threshold*100.0, r.Confidence*100.0)
 			}
 		}
 	}

@@ -29,6 +29,7 @@ import (
 	set3 "github.com/TomTonic/Set3"
 
 	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/lab/hashbench"
 	"github.com/TomTonic/rtcompare"
 )
 
@@ -304,8 +305,8 @@ func reportPairedMetricABBA(
 		t.Fatalf("invalid sample lengths for %s: A=%d B=%d", metricLabel, len(samplesA), len(samplesB))
 	}
 	if len(samplesA) < 11 {
-		meanA, _, stdA := rtcompare.Statistics(samplesA)
-		meanB, _, stdB := rtcompare.Statistics(samplesB)
+		meanA, _, stdA := hashbench.Statistics(samplesA)
+		meanB, _, stdB := hashbench.Statistics(samplesB)
 		medianA := rtcompare.Median(samplesA)
 		medianB := rtcompare.Median(samplesB)
 		fmt.Printf("\nRTCOMPARE %s summary (%s vs %s)\n", metricLabel, labelA, labelB)
@@ -341,11 +342,11 @@ func reportPairedMetricABBA(
 		t.Fatalf("rtcompare.CompareSamples (%s better in %s) failed: %v", labelB, metricLabel, err)
 	}
 
-	meanA, _, stdA := rtcompare.Statistics(samplesA)
-	meanB, _, stdB := rtcompare.Statistics(samplesB)
+	meanA, _, stdA := hashbench.Statistics(samplesA)
+	meanB, _, stdB := hashbench.Statistics(samplesB)
 	medianA := rtcompare.Median(samplesA)
 	medianB := rtcompare.Median(samplesB)
-	meanLogRatio, _, _ := rtcompare.Statistics(pairedLogRatioBoverA)
+	meanLogRatio, _, _ := hashbench.Statistics(pairedLogRatioBoverA)
 	geomBoverA := math.Exp(meanLogRatio)
 	geomAoverB := 1.0 / geomBoverA
 
@@ -357,11 +358,11 @@ func reportPairedMetricABBA(
 	fmt.Printf("  bootstrap confidence (%s):\n", metricLabel)
 	fmt.Printf("    %s better than %s by at least X%%:\n", labelA, labelB)
 	for _, r := range resultsAFaster {
-		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.Threshold*100.0, r.Confidence*100.0)
 	}
 	fmt.Printf("    %s better than %s by at least X%%:\n", labelB, labelA)
 	for _, r := range resultsBFaster {
-		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.Threshold*100.0, r.Confidence*100.0)
 	}
 }
 
@@ -524,7 +525,7 @@ func runSetVsMapRtcompare[T comparable](
 }
 
 func generateUint64CaseData(n int) (keys, hits, misses []uint64) {
-	rng := rtcompare.NewDPRNG()
+	rng := rtcompare.NewDPRNG(0)
 	keys = make([]uint64, n)
 	hits = make([]uint64, n)
 	misses = make([]uint64, n)
@@ -557,7 +558,7 @@ func generateUint64CaseData(n int) (keys, hits, misses []uint64) {
 }
 
 func generateStringCaseData(n int) (keys, hits, misses []string) {
-	rng := rtcompare.NewDPRNG()
+	rng := rtcompare.NewDPRNG(0)
 	keys = make([]string, n)
 	hits = make([]string, n)
 	misses = make([]string, n)
@@ -591,7 +592,7 @@ func generateStringCaseData(n int) (keys, hits, misses []string) {
 }
 
 func generateEligibleStructCaseData(n int) (keys, hits, misses []rtEligibleStructKey) {
-	rng := rtcompare.NewDPRNG()
+	rng := rtcompare.NewDPRNG(0)
 	keys = make([]rtEligibleStructKey, n)
 	hits = make([]rtEligibleStructKey, n)
 	misses = make([]rtEligibleStructKey, n)
@@ -630,7 +631,7 @@ func generateEligibleStructCaseData(n int) (keys, hits, misses []rtEligibleStruc
 }
 
 func generateNonEligibleFloatStructCaseData(n int) (keys, hits, misses []rtNonEligibleFloatStructKey) {
-	rng := rtcompare.NewDPRNG()
+	rng := rtcompare.NewDPRNG(0)
 	keys = make([]rtNonEligibleFloatStructKey, n)
 	hits = make([]rtNonEligibleFloatStructKey, n)
 	misses = make([]rtNonEligibleFloatStructKey, n)
@@ -669,7 +670,7 @@ func generateNonEligibleFloatStructCaseData(n int) (keys, hits, misses []rtNonEl
 }
 
 func generateNonEligibleStringStructCaseData(n int) (keys, hits, misses []rtNonEligibleStringStructKey) {
-	rng := rtcompare.NewDPRNG()
+	rng := rtcompare.NewDPRNG(0)
 	keys = make([]rtNonEligibleStringStructKey, n)
 	hits = make([]rtNonEligibleStringStructKey, n)
 	misses = make([]rtNonEligibleStringStructKey, n)

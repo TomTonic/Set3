@@ -240,7 +240,7 @@ var hashFunctionsForUint64 = hashFunctionsForType{
 		ch := make(chan any, 8192)
 		go func() {
 			n := limit
-			d := rtcompare.NewDPRNG() // no param -> random seed
+			d := rtcompare.NewDPRNG(0) // no param -> random seed
 			for range n {
 				ch <- d.Uint64() // make sure to produce n distinct uint64 values
 			}
@@ -323,7 +323,7 @@ var hashFunctionsForFloat64 = hashFunctionsForType{
 		ch := make(chan any, 8192)
 		go func() {
 			n := limit
-			d := rtcompare.NewDPRNG() // no param -> random seed
+			d := rtcompare.NewDPRNG(0) // no param -> random seed
 			for i := uint64(0); i < n; i++ {
 				u := d.Uint64()
 				f := math.Float64frombits(u)
@@ -585,7 +585,7 @@ func logResults(t *testing.T, resultsRelStdDev map[string][]float64, resultsMaxR
 			continue
 		}
 		sort.Float64s(stddevs)
-		medRelStdDev := rtcompare.QuickMedian(stddevs)
+		medRelStdDev := rtcompare.Median(stddevs)
 		t.Logf("%s: relStdDev median=%.6f, values={%.6f..%.6f}", name, medRelStdDev, stddevs[0], stddevs[len(stddevs)-1])
 	}
 	for _, name := range names {
@@ -594,7 +594,7 @@ func logResults(t *testing.T, resultsRelStdDev map[string][]float64, resultsMaxR
 			continue
 		}
 		sort.Float64s(maxdevs)
-		medMaxRelDev := rtcompare.QuickMedian(maxdevs)
+		medMaxRelDev := rtcompare.Median(maxdevs)
 		t.Logf("%s: maxRelDev median=%.6f, values={%.6f..%.6f}", name, medMaxRelDev, maxdevs[0], maxdevs[len(maxdevs)-1])
 	}
 }
@@ -1027,7 +1027,7 @@ func logAvalancheResults(t *testing.T, resultsMaxAbsDev map[string][]float64, re
 			continue
 		}
 		sort.Float64s(v)
-		t.Logf("%s: avgFlippedBits median=%.6f, values={%.6f..%.6f}", name, rtcompare.QuickMedian(v), v[0], v[len(v)-1])
+		t.Logf("%s: avgFlippedBits median=%.6f, values={%.6f..%.6f}", name, rtcompare.Median(v), v[0], v[len(v)-1])
 	}
 	for _, name := range names {
 		v := resultsMaxAbsDev[name]
@@ -1035,6 +1035,6 @@ func logAvalancheResults(t *testing.T, resultsMaxAbsDev map[string][]float64, re
 			continue
 		}
 		sort.Float64s(v)
-		t.Logf("%s: maxAbsDevFrom0.5 median=%.6f, values={%.6f..%.6f}", name, rtcompare.QuickMedian(v), v[0], v[len(v)-1])
+		t.Logf("%s: maxAbsDevFrom0.5 median=%.6f, values={%.6f..%.6f}", name, rtcompare.Median(v), v[0], v[len(v)-1])
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/TomTonic/Set3/hashing"
 	"github.com/TomTonic/Set3/lab/hashalt"
+	"github.com/TomTonic/Set3/lab/hashbench"
 	"github.com/TomTonic/rtcompare"
 )
 
@@ -124,12 +125,12 @@ func reportPairedABBA(
 		t.Fatalf("rtcompare.CompareSamples (%s faster) failed: %v", labelB, err)
 	}
 
-	meanA, _, stdA := rtcompare.Statistics(timesA)
-	meanB, _, stdB := rtcompare.Statistics(timesB)
+	meanA, _, stdA := hashbench.Statistics(timesA)
+	meanB, _, stdB := hashbench.Statistics(timesB)
 	medianA := rtcompare.Median(timesA)
 	medianB := rtcompare.Median(timesB)
 	medianLogRatio := rtcompare.Median(pairedLogRatioBoverA)
-	meanLogRatio, _, stdLogRatio := rtcompare.Statistics(pairedLogRatioBoverA)
+	meanLogRatio, _, stdLogRatio := hashbench.Statistics(pairedLogRatioBoverA)
 
 	geomBoverA := math.Exp(meanLogRatio)
 	geomAoverB := 1.0 / geomBoverA
@@ -150,20 +151,20 @@ func reportPairedABBA(
 	fmt.Printf("  bootstrap confidence (paired ratios via rtcompare):\n")
 	fmt.Printf("    %s faster than %s by at least X%%:\n", labelA, labelB)
 	for _, r := range resultsAFaster {
-		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.Threshold*100.0, r.Confidence*100.0)
 	}
 	fmt.Printf("    %s faster than %s by at least X%%:\n", labelB, labelA)
 	for _, r := range resultsBFaster {
-		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		fmt.Printf("      X=%.2f%% -> %.3f%%\n", r.Threshold*100.0, r.Confidence*100.0)
 	}
 
 	t.Logf("paired AB/BA summary emitted to stdout; median%s=%.6f ns/op median%s=%.6f ns/op", labelA, medianA, labelB, medianB)
 	t.Logf("paired log-ratio median=%.9f mean=%.9f (L=log(%s/%s))", medianLogRatio, meanLogRatio, labelB, labelA)
 	for _, r := range resultsAFaster {
-		t.Logf("%s faster by >= %.2f%% -> confidence %.3f%%", labelA, r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		t.Logf("%s faster by >= %.2f%% -> confidence %.3f%%", labelA, r.Threshold*100.0, r.Confidence*100.0)
 	}
 	for _, r := range resultsBFaster {
-		t.Logf("%s faster by >= %.2f%% -> confidence %.3f%%", labelB, r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		t.Logf("%s faster by >= %.2f%% -> confidence %.3f%%", labelB, r.Threshold*100.0, r.Confidence*100.0)
 	}
 }
 
@@ -177,9 +178,9 @@ func TestRtcompare_HashUint32WH_vs_HashUint32SM(t *testing.T) {
 
 	seed := uint64(0x1234_5678_9abc_def0)
 
-	rngWHVal := rtcompare.NewDPRNG()
+	rngWHVal := rtcompare.NewDPRNG(0)
 	rngWH := &rngWHVal
-	rngSMVal := rtcompare.DPRNG{State: rngWH.State, Round: rngWH.Round}
+	rngSMVal := *rngWH // a value copy continues the same sequence
 	rngSM := &rngSMVal
 	rtcompareHashSink ^= testHashUint32WH(rngWH, seed, 1024)
 	rtcompareHashSink ^= testHashUint32SM(rngSM, seed, 1024)
@@ -256,9 +257,9 @@ func TestRtcompare_HashUint32WHdet_vs_HashUint32SM(t *testing.T) {
 
 	seed := uint64(0x1234_5678_9abc_def0)
 
-	rngWHdetVal := rtcompare.NewDPRNG()
+	rngWHdetVal := rtcompare.NewDPRNG(0)
 	rngWHdet := &rngWHdetVal
-	rngSMVal := rtcompare.DPRNG{State: rngWHdet.State, Round: rngWHdet.Round}
+	rngSMVal := *rngWHdet // a value copy continues the same sequence
 	rngSM := &rngSMVal
 	rtcompareHashSink ^= testHashUint32WHdet(rngWHdet, seed, 1024)
 	rtcompareHashSink ^= testHashUint32SM(rngSM, seed, 1024)
@@ -339,9 +340,9 @@ func TestRtcompare_HashUint64WH_vs_HashUint64SM(t *testing.T) {
 
 	seed := uint64(0x1234_5678_9abc_def0)
 
-	rngWHVal := rtcompare.NewDPRNG()
+	rngWHVal := rtcompare.NewDPRNG(0)
 	rngWH := &rngWHVal
-	rngSMVal := rtcompare.DPRNG{State: rngWH.State, Round: rngWH.Round}
+	rngSMVal := *rngWH // a value copy continues the same sequence
 	rngSM := &rngSMVal
 	rtcompareHashSink ^= testHashUint64WH(rngWH, seed, 1024)
 	rtcompareHashSink ^= testHashUint64SM(rngSM, seed, 1024)
@@ -418,9 +419,9 @@ func TestRtcompare_HashUint64WH_vs_HashUint64WHdet(t *testing.T) {
 
 	seed := uint64(0x1234_5678_9abc_def0)
 
-	rngWHVal := rtcompare.NewDPRNG()
+	rngWHVal := rtcompare.NewDPRNG(0)
 	rngWH := &rngWHVal
-	rngWHdetVal := rtcompare.DPRNG{State: rngWH.State, Round: rngWH.Round}
+	rngWHdetVal := *rngWH // a value copy continues the same sequence
 	rngWHdet := &rngWHdetVal
 	rtcompareHashSink ^= testHashUint64WH(rngWH, seed, 1024)
 	rtcompareHashSink ^= testHashUint64WHdet(rngWHdet, seed, 1024)
@@ -497,9 +498,9 @@ func TestRtcompare_HashUint64WHdet_vs_HashUint64SM(t *testing.T) {
 
 	seed := uint64(0x1234_5678_9abc_def0)
 
-	rngWHdetVal := rtcompare.NewDPRNG()
+	rngWHdetVal := rtcompare.NewDPRNG(0)
 	rngWHdet := &rngWHdetVal
-	rngSMVal := rtcompare.DPRNG{State: rngWHdet.State, Round: rngWHdet.Round}
+	rngSMVal := *rngWHdet // a value copy continues the same sequence
 	rngSM := &rngSMVal
 	rtcompareHashSink ^= testHashUint64WHdet(rngWHdet, seed, 1024)
 	rtcompareHashSink ^= testHashUint64SM(rngSM, seed, 1024)
@@ -581,9 +582,9 @@ func TestRtcompare_HashUint32WH_vs_HashUint32WHdet(t *testing.T) {
 
 	seed := uint64(0x1234_5678_9abc_def0)
 
-	rngA_val := rtcompare.NewDPRNG()
+	rngA_val := rtcompare.NewDPRNG(0)
 	rngA := &rngA_val
-	rngB_val := rtcompare.DPRNG{State: rngA.State, Round: rngA.Round}
+	rngB_val := *rngA // a value copy continues the same sequence
 	rngB := &rngB_val
 	rtcompareHashSink2 ^= testHashUint32WH(rngA, seed, 1024)
 	rtcompareHashSink2 ^= testHashUint32WHdet(rngB, seed, 1024)
@@ -624,6 +625,6 @@ func TestRtcompare_HashUint32WH_vs_HashUint32WHdet(t *testing.T) {
 	}
 	t.Logf("rtcompare: hashUint32WHdet (A) vs hashUint32WH (B); rounds=%d repeats=%d", rounds, repeats)
 	for _, r := range results {
-		t.Logf("speedup(A vs B) ≥ %.2f%% → confidence: %.3f%%", r.RelativeSpeedupSampleAvsSampleB*100.0, r.Confidence*100.0)
+		t.Logf("speedup(A vs B) ≥ %.2f%% → confidence: %.3f%%", r.Threshold*100.0, r.Confidence*100.0)
 	}
 }

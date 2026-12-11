@@ -209,7 +209,7 @@ func reportWordPathPair(t *testing.T, name string, timesChain, timesWords, speed
 	medChain := rtcompare.Median(timesChain)
 	medWords := rtcompare.Median(timesWords)
 	medLR := rtcompare.Median(logRatio)
-	meanLR, _, sdLR := rtcompare.Statistics(logRatio)
+	meanLR, _, sdLR := meanVarStd(logRatio)
 
 	fmt.Printf("  %-18s chain %7.3f ns  words %7.3f ns   words are %.1f%% faster (median), %.1f%% (geometric mean)\n",
 		name, medChain, medWords,
@@ -217,9 +217,29 @@ func reportWordPathPair(t *testing.T, name string, timesChain, timesWords, speed
 	fmt.Printf("  %-18s paired log-ratio median=%.6f mean=%.6f sd=%.6f\n", "", medLR, meanLR, sdLR)
 	fmt.Printf("  %-18s confidence the word path is faster by at least:", "")
 	for _, r := range faster {
-		fmt.Printf(" %.0f%%->%.1f%%", r.RelativeSpeedupSampleAvsSampleB*100, r.Confidence*100)
+		fmt.Printf(" %.0f%%->%.1f%%", r.Threshold*100, r.Confidence*100)
 	}
 	fmt.Printf("\n\n")
 
 	t.Logf("%s: chain %.3f ns, words %.3f ns, median ratio %.4f", name, medChain, medWords, math.Exp(medLR))
+}
+
+// meanVarStd is rtcompare.Statistics as it was up to rtcompare v0.6.0: mean,
+// population variance and standard deviation. A local copy, because this file
+// lives in the hashing package and must not import lab/ code.
+func meanVarStd(data []float64) (mean, variance, stddev float64) {
+	if len(data) == 0 {
+		return 0, -1, -1
+	}
+	n := float64(len(data))
+	var sum float64
+	for _, v := range data {
+		sum += v
+	}
+	mean = sum / n
+	for _, v := range data {
+		variance += (v - mean) * (v - mean)
+	}
+	variance /= n
+	return mean, variance, math.Sqrt(variance)
 }
