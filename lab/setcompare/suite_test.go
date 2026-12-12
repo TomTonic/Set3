@@ -175,11 +175,11 @@ func TestBudgetPlannerStaysInsideItsBudget(t *testing.T) {
 // pools them. The memory pass and the description of each cell — occupancy,
 // allocation, hash route — involve no timing and run once, in the parent,
 // after the children are done. That makes a full run take several times as
-// long as one process would, one to three hours at the defaults, which is the
-// price of numbers that survive a fresh start. Under -short it runs a
-// two-size, one-key-type schedule over four processes into a temporary
-// directory, which proves the whole pipeline still works without pretending
-// the numbers mean anything; that is what the weekly lab job runs.
+// long as one process would — five and a half hours on an M1 Pro at the
+// defaults — which is the price of numbers that survive a fresh start. Under
+// -short it runs a two-size, one-key-type schedule over four processes into a
+// temporary directory, which proves the whole pipeline still works without
+// pretending the numbers mean anything; that is what the weekly lab job runs.
 //
 // The test asserts almost nothing about the measurements themselves, which is
 // deliberate — a performance number is not a pass/fail property of the code,

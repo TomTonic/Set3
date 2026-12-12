@@ -62,8 +62,8 @@
 //
 //	go test -tags set3lab -run TestCompareSuite -timeout 0 ./lab/setcompare
 //
-// The default run, six processes one after another, takes one to three hours
-// and writes
+// The default run, six processes one after another, takes several hours —
+// five and a half on an M1 Pro — and writes
 // lab/results/setcompare/*.csv. Everything is configurable through SET3_CMP_*
 // environment variables, see [Config]. Feed the CSVs to lab/cmd/setchart to
 // get the SVGs the README embeds.

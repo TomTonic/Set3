@@ -10,14 +10,14 @@
 Set3 is a high-performance, native Golang set implementation built on the Abseil "Swiss table" layout rather than on
 `map[type]struct{}`, the standard foundation for most Go set implementations.
 
-Out of the box it holds 42% of the native map's bytes for `uint64` keys and is faster in 105 of the 110 measured cases
-that cleared this machine's noise floor — by a median of 35%, and by 58% to 74% on iteration. It is smaller and faster
+Out of the box it holds 42% of the native map's bytes for `uint64` keys and is faster in all 118 of the 119 measured
+cases that cleared this machine's noise floor — by a median of 38%, and by 48% to 74% on iteration. It is smaller and faster
 at the same time, which is possible because the two containers sit at different operating points: Set3 fills its table
 to 60% where the native map stops near 47%, and its slot costs 9 bytes where the map's costs 17. Unlike a map, Set3 lets
 you move that operating point with `RehashToCapacity(newCapacity)` — a lookup-bound set can trade memory back for a few
 more percent. The [Performance](#performance) section shows the whole curve, one workload at a time, each number with
-its confidence interval and the machine's own noise floor beside it, including the five cases it loses — all of them
-with `string` keys.
+its confidence interval and the machine's own noise floor beside it, including the one case it does not settle —
+`string` lookups in a thousand-element set, where the two are level.
 
 The code is derived from [SwissMap](https://github.com/dolthub/swiss) and it implements the "Fast, Efficient, Cache-friendly Hash Table" found in [Abseil](https://abseil.io/blog/20180927-swisstables).
 For details on the algorithm see the [CppCon 2017 talk by Matt Kulukundis](https://www.youtube.com/watch?v=ncHmEUmJZf4).
@@ -126,12 +126,18 @@ in blocks. A result that does not clear both zero and that noise floor is
 reported as **unresolved** rather than as a small win, and such cells are drawn
 in the charts rather than dropped.
 
+All figures in this section were measured on an Apple M1 Pro with Go 1.27.5 in
+December 2026, unless a passage names another machine. The ones that do are
+records of design decisions whose losing variants are no longer in the tree.
+
 ```sh
-go test -tags set3lab -run TestCompareSuite -v -count=1 -timeout 180m ./lab/setcompare
+go test -tags set3lab -run TestCompareSuite -v -count=1 -timeout 0 ./lab/setcompare
 go run  -tags set3lab ./lab/cmd/setchart -in lab/results/setcompare
 ```
 
-The measurement takes about ninety minutes; drawing takes an instant. It writes
+The measurement runs every cell in six separate processes and pools them; on
+the M1 Pro the figures below come from, that took five and a half hours.
+Drawing takes an instant. It writes
 `lab/results/setcompare/` as CSV, with a `run.txt` naming the machine and the
 configuration, and the chart tool turns those into the SVGs below. See
 [lab/README.md](lab/README.md) for the knobs.
@@ -139,9 +145,12 @@ configuration, and the chart tool turns those into the SVGs below. See
 Read the machine's own verdict on itself before reading any result: `run.txt`
 and the `note` column record the noise floor, the cells that drifted, and the
 rate at which the setup reported a difference between two runs of *identical*
-code. A run whose warnings mention a false-signal rate well above 10% was taken
-on a machine that was not holding still, and its magnitudes should not be
-quoted.
+code. Each process estimates that rate from ten A/A runs, so one process
+reporting 30% is what chance alone produces now and then; read the rate across
+the whole run instead. In the run below, 43 of 714 processes were flagged — 6%,
+which is about what chance predicts. A run where that share is well above 10%
+was taken on a machine that was not holding still, and its magnitudes should
+not be quoted.
 
 ### Set3 is a curve; a map is a point
 
@@ -156,13 +165,13 @@ Read at 16 384 `uint64` elements, 30% hit rate:
 
 | operating point | bytes/element | ns/lookup | vs. the map |
 | --- | --- | --- | --- |
-| `map[uint64]struct{}` | 36.1 | 10.38 | — |
-| Set3 at 0.59 load — **as shipped** | 15.3 | 7.90 | **+24.2%** |
-| Set3 at 0.50 load | 18.0 | 7.18 | **+30.7%** |
-| Set3 at 0.41 load | 22.0 | 6.80 | **+34.6%** |
-| Set3 at 0.34 load | 26.5 | 6.69 | **+35.5%** |
-| Set3 at 0.29 load | 31.5 | 6.71 | +35.3% |
-| Set3 at 0.24 load | 38.0 | 6.69 | +35.5% |
+| `map[uint64]struct{}` | 36.1 | 14.11 | — |
+| Set3 at 0.59 load — **as shipped** | 15.3 | 10.65 | **+24.2%** |
+| Set3 at 0.50 load | 18.0 | 9.69 | **+31.4%** |
+| Set3 at 0.41 load | 22.0 | 9.26 | **+34.3%** |
+| Set3 at 0.34 load | 26.5 | 9.15 | **+35.3%** |
+| Set3 at 0.29 load | 31.5 | 9.10 | +35.3% |
+| Set3 at 0.24 load | 38.0 | 9.13 | +35.1% |
 
 The curve has no right-hand half, and that is deliberate: `set3maxAvgGroupLoad`
 is 4.8 elements per group of eight, so 0.60 is the highest average occupancy any
@@ -175,14 +184,16 @@ on this workload while holding 42% of the map's bytes. Both axes at once, with
 no tuning and no call to `RehashToCapacity`.
 
 **One step left is nearly free, and the rest is not.** Going from 0.59 to 0.50
-costs 2.7 bytes per element and buys 6.4 percentage points. Going on to 0.24
-costs another twenty bytes — putting Set3 *above* the map's 36.1 — and buys 4.8
-more. The knee is around 0.41: +34.6% at 61% of the map's memory.
+costs 2.7 bytes per element and buys 7.2 percentage points. Going on to 0.24
+costs another twenty bytes — putting Set3 *above* the map's 36.1 — and buys 3.7
+more. The knee is around 0.41: +34.3% at 61% of the map's memory.
 
 **Past the knee it can reverse.** At two million elements the curve turns back
-up, because by then the table stops fitting where it did. For `string` keys it
-peaks at +15.9% around 0.42 occupancy and falls to +5.5% at 0.24; for `uint64`
-it peaks at +33.4% around 0.51. The optimum occupancy is a function of your
+up, because by then the table stops fitting where it did. For `uint64` a lookup
+costs 13.47 ns at 0.42 occupancy and 15.82 ns at 0.24 — +45.5% against the map
+falling to +39.7%; for `string` keys it is +19.8% falling to +15.3%. Those
+intervals are three to five points wide, so where exactly the peak sits is
+approximate; that the curve turns is not. The optimum occupancy is a function of your
 working set, which is exactly why the knob exists and why the chart is a curve
 rather than a recommendation.
 
@@ -196,6 +207,13 @@ worth a few percent; below that you are paying bytes for nothing.
 `set3maxAvgGroupLoad` was 6.667 — 0.83 occupancy — and that was chosen for
 memory alone. It was retuned against measurement: five values, each with its own
 build and its own full run of the suite, 61 cells apiece.
+
+That retuning is a record of the decision, not a current measurement. It was
+made in September 2026 on a 24-core x86 machine under Linux, with the earlier
+hasher and with rtcompare in a single process, and it has not been repeated
+with the method behind the rest of this section; ten hours of five builds
+would be needed to do so. The current run does confirm the property 4.8 was
+chosen for: at 4.8, no cell of the suite loses.
 
 | `set3maxAvgGroupLoad` | occupancy | `uint64` B/elem | vs. map | `lookup-hit30`, 6 cells | worst cell in the suite |
 | --- | --- | --- | --- | --- | --- |
@@ -228,57 +246,64 @@ membership workloads with it rehashed to the map's.
 
 ![Set3 vs map[uint64]struct{}](lab/results/setcompare/speedup-uint64.svg)
 
-Of 119 cells, 110 cleared both zero and this machine's noise floor. The ranges
-below are over those 110; the nine that did not are named at the end of this
-section rather than folded in.
+Of 119 cells, 118 cleared both zero and this machine's noise floor, and every
+one of them is a win. The ranges below are over those 118; the one that did not
+is named at the end of this section rather than folded in.
 
 | Workload | `uint64` | `string` | `struct3x64` |
 | --- | --- | --- | --- |
-| `iterate` | +58 … +74% | +56 … +66% | +61 … +71% |
-| `build-presized` | +44 … +65% | +38 … +67% | +55 … +70% |
-| `churn-fresh` | +47 … +56% | — | +50 … +64% |
-| `sliding-window` | +47 … +55% | +29 … +44% | — |
-| `intersect` | +31 … +62% | −5 … +45% | — |
-| `graph-visited` | +33 … +42% | — | — |
-| `lookup-hit30` | +25 … +33% | +13 … +18% | +21 … +46% |
-| `lookup-hit30-eqload` | +26 … +37% | +15 … +20% | +23 … +37% |
-| `lookup-hit95` | +5 … +28% | — | +20 … +34% |
-| `lookup-hit95-eqload` | +14 … +29% | — | +16 … +40% |
-| `dedup-stream` | +22 … +28% | −19 … +3% | +30 … +46% |
-| `mixed-index` | +15 … +42% | +8 … +12% | — |
-| `build-growing` | +16 … +41% | −8 … +17% | — |
+| `iterate` | +59 … +74% | +48 … +68% | +60 … +73% |
+| `build-presized` | +37 … +73% | +27 … +67% | +48 … +70% |
+| `sliding-window` | +60 … +63% | +42 … +56% | — |
+| `churn-fresh` | +53 … +62% | — | +18 … +56% |
+| `intersect` | +47 … +65% | +27 … +53% | — |
+| `build-growing` | +43 … +47% | +23 … +32% | — |
+| `mixed-index` | +32 … +49% | +13 … +30% | — |
+| `graph-visited` | +25 … +42% | — | — |
+| `lookup-hit30` | +24 … +40% | +6 … +22% | +20 … +44% |
+| `lookup-hit30-eqload` | +31 … +45% | +4 … +25% | +25 … +43% |
+| `lookup-hit95` | +26 … +36% | — | +26 … +42% |
+| `lookup-hit95-eqload` | +28 … +38% | — | +29 … +39% |
+| `dedup-stream` | +29 … +34% | +7 … +12% | +23 … +28% |
 
 Iteration is the largest and most durable difference: Set3 scans its groups
 linearly, the native map walks buckets from a randomised start, and at two
-million `uint64` elements that is 2.77 ns against 7.40 ns per element. Building
-a presized set of two million is 19.44 ns against 56.31 ns per element — most of
+million `uint64` elements that is 3.20 ns against 8.13 ns per element. Building
+a presized set of two million is 12.34 ns against 44.91 ns per element — most of
 which is not hashing but touching under half as much memory.
 
 The two `-eqload` rows hold the space/time trade fixed and ask what is left when
 the operating point is removed from the comparison: the answer is most of it.
-`lookup-hit30` at the default gives +25 … +33% for `uint64` and the same
-workload at the map's own occupancy gives +26 … +37%. At 6.667 this pair was the
-sharpest result in the suite, because the default was the thing costing the
-lookups; at 4.8 the two rows agree, which is the measurement saying the default
-is no longer the limiting factor.
+At the map's own occupancy Set3 is +31 … +45% faster on `lookup-hit30` with
+`uint64` keys. The default's denser table gives some of that back on this
+miss-heavy workload — 7.7 points at 16 384 and at 262 144 elements, 4.7 at two
+million, under one at a thousand — and little on the hit-heavy `lookup-hit95`,
+where the two rows are within four points of each other in either direction.
+That is the curve above seen from the other side: the default trades a few
+points of lookup speed for less than half the memory, and only where most
+lookups miss.
 
-String keys remain Set3's weakest case, and all five losses are there:
-`dedup-stream` at 16k, 262k and 2.1M (−5.8%, −19.4%, −8.4%),
-`build-growing` at 262k (−7.5%) and `intersect` at 1k (−5.3%). `dedup-stream` is
-the clearest of them and the easiest to explain: it is `Contains`-then-`Add` over
-a skewed stream, so it pays the hash twice per event against a map that pays it
-once and reuses the lookup's position. A string hash is expensive enough for that
-to decide the workload; for `uint64` and `struct3x64` keys the same scenario wins
-by +22 … +28% and +30 … +46%.
+String keys remain Set3's weakest case, though no longer a losing one. The
+single unsettled cell is a string lookup at a thousand elements, and the
+narrowest wins are there as well: `lookup-hit30` at +6% for 16 384 strings and
+`dedup-stream` at +7 … +12%. `dedup-stream` is `Contains`-then-`Add` over a
+skewed stream, so it pays the hash twice per event against a map that pays it
+once and reuses the lookup's position; a string hash is expensive enough for
+that to show, and for `uint64` and `struct3x64` keys the same scenario wins by
++29 … +34% and +23 … +28%. The earlier run on the x86 machine had five string
+cells as losses, down to −19%. This run changed both the hardware and the
+hasher at once, so it does not say which of the two turned them.
 
 ![Set3 vs map[string]struct{}](lab/results/setcompare/speedup-string.svg)
 
-About half the cost of a small-set string lookup is the hash itself, and
-`TestStringHashRoutes` in the suite put the routine these charts were
-measured with at 3.93 ns against the runtime's 3.55 ns for a 20-byte key. That
-gap is small; what dominated it before was a serial dependency chain of widening
-multiplies — an N-word key cost 2N multiplies that the processor could not
-overlap, because each one needed the previous one's result.
+The hash is a large share of a small-set string lookup — about 4 of the 13 ns
+at a thousand elements — so it decides how close that cell is.
+`TestStringHashRoutes` puts Set3's routine at 4.11 ns against the runtime's 4.54 ns for a 20-byte key,
+9.3% faster [8.8%, 9.9%], even though the runtime hashes strings with AES
+instructions on this processor. It used to be the other way round, and what
+made it so was a serial dependency chain of widening multiplies — an N-word key
+cost 2N multiplies that the processor could not overlap, because each one needed
+the previous one's result.
 
 That chain is gone. The byte routines are now a specialization of
 `memHashFallback` from the Go runtime's own map hasher — the Go authors'
@@ -288,11 +313,11 @@ word. Set3 specializes it to native endianness, derives its four secret words
 from the per-set seed instead of a process-global random array, and pins the hot
 fixed key sizes to straight-line entry points.
 
-Measured as latency, where nothing can overlap: a 16-byte key falls from 6.34 ns
-to 2.54, a 24-byte struct key from 8.44 to 3.51, a 32-byte one from 10.51 to
-3.40, a 24-byte string from 10.59 to 5.49 and a 64-byte string from 20.69 to
-6.43. `lab/hashperf` keeps the superseded routine runnable as the baseline, so
-the comparison stays checkable.
+Measured as latency, where nothing can overlap, and pooled over six processes:
+a 16-byte key falls from 9.96 ns to 3.51, a 24-byte struct key from 12.99 to
+4.89, a 32-byte one from 16.07 to 5.09, a 24-byte string from 18.87 to 9.97 and
+a 64-byte string from 35.98 to 12.18. `lab/hashperf` keeps the superseded
+routine runnable as the baseline, so the comparison stays checkable.
 
 Quality is not argued from the speedup. `lab/hashquality/smhasher_test.go` is the
 Go authors' port of [SMHasher](https://github.com/aappleby/smhasher) retargeted
@@ -322,35 +347,35 @@ consumes two words per multiply and splits into three independent lanes past
 six words. Fields that cannot become a word keep threading the seed, and
 strings deliberately do: `HashString` is a real call, so the calls serialize
 whatever the data dependencies say, and lane-mixing three string fields
-measured 6% *slower* than chaining them.
+measured 6% *slower* than chaining them (single process, on the earlier x86
+machine).
 
-Measured with rtcompare, ABBA-interleaved, 401 paired rounds of a million
-hashes each, comparing the two closures the generator builds for the same type:
+Measured with rtcompare in six processes and pooled, comparing the two closures
+the generator builds for the same type over 256 distinct values:
 
-| struct shape | chain | words | words are faster by |
-| --- | --- | --- | --- |
-| 2 × `float64` | 3.74 ns | 1.96 ns | **47.6%** |
-| 3 × `float64` | 5.27 ns | 3.13 ns | **40.5%** |
-| 4 × `float64` | 6.85 ns | 3.89 ns | **43.1%** |
-| 6 × `float64` | 10.07 ns | 5.23 ns | **48.0%** |
-| 8 × `float64` | 13.97 ns | 6.86 ns | **50.9%** |
-| 3 × `float32` | 6.33 ns | 2.93 ns | **53.6%** |
-| 6 × `float32` | 11.81 ns | 4.46 ns | **62.2%** |
-| 8 × `float32` | 16.89 ns | 5.62 ns | **66.8%** |
-| 2 × `complex128` | 5.69 ns | 3.89 ns | **31.6%** |
-| 2 × `int64` + `float64` | 3.40 ns | 2.75 ns | **19.1%** |
-| 2 × `float64` + `string` | 6.09 ns | 4.84 ns | **20.5%** |
+| struct shape | chain | words | words are faster by | 95% interval |
+| --- | --- | --- | --- | --- |
+| 2 × `float64` | 4.05 ns | 2.49 ns | **38.5%** | 38.4 … 38.5% |
+| 3 × `float64` | 5.93 ns | 3.77 ns | **36.6%** | 36.5 … 36.6% |
+| 4 × `float64` | 7.58 ns | 4.43 ns | **41.5%** | 41.4 … 41.5% |
+| 6 × `float64` | 11.15 ns | 6.27 ns | **43.9%** | 43.5 … 44.3% |
+| 8 × `float64` | 15.25 ns | 8.46 ns | **44.6%** | 44.6 … 44.7% |
+| 3 × `float32` | 6.90 ns | 3.76 ns | **45.5%** | 45.4 … 45.5% |
+| 4 × `float32` | 9.37 ns | 4.36 ns | **53.4%** | 53.3 … 53.4% |
+| 6 × `float32` | 14.97 ns | 6.04 ns | **59.5%** | 59.5 … 59.5% |
+| 8 × `float32` | 20.45 ns | 8.35 ns | **59.1%** | 59.1 … 59.1% |
+| 2 × `complex128` | 5.95 ns | 4.44 ns | **25.4%** | 25.2 … 25.5% |
+| 2 × `int64` + `float64` | 4.10 ns | 3.15 ns | **23.1%** | 23.0 … 23.1% |
+| 2 × `float64` + `string` | 6.92 ns | 5.76 ns | **16.7%** | 16.4 … 17.0% |
 
-Each row is established at 100% bootstrap confidence against the ten-percent
-threshold below its median — the two `float32` rows above 60% only to 50%,
-because that is the highest threshold the test asks for. The `float32` rows
-gain most because the chain hashed each float32 with splitmix64: two dependent
-multiplies for four bytes of input.
+Every row is resolved. The `float32` rows gain most because the chain hashed
+each float32 with splitmix64: two dependent multiplies for four bytes of input.
 
 One case is still declined: a struct mixing four-byte and eight-byte words, an
 `int32` beside a `float64` for instance. Supporting it needs a second branch
 per word to choose the load width, and that branch was measured to cost more
-than the mixing saves — 7.22 ns against 3.65 on six words. Such a type keeps
+than the mixing saves — 7.22 ns against 3.65 on six words, in a single-process
+measurement on the earlier x86 machine. Such a type keeps
 the chain and is correct, just not accelerated.
 
 The mixing is not new arithmetic. Each of the seven word mixers is a
@@ -362,24 +387,17 @@ spells out by hand which words each type should produce, and
 `TestWhichTypesTakeTheWordPath` pins the classification including every
 declined case.
 
-The suite charts predate this change, and the chart below is unaffected by it:
-`struct3x64` is three `uint64` fields, which merge into one 24-byte block and
-never took the per-field path at all.
+The chart below does not exercise this path: `struct3x64` is three `uint64`
+fields, which merge into one 24-byte block and never took the per-field path at
+all.
 
 ![Set3 vs map[struct]struct{}](lab/results/setcompare/speedup-struct3x64.svg)
 
-**The nine cells not quoted above.** Seven were resolved but came from a setup
-that reported a difference between two runs of *identical* code in 30% to 68% of
-its A/A trials — `mixed-index`/`string`/16k at 65%,
-`lookup-hit30`/`string`/1k at 60% and its `-eqload` twin at 68%,
-`sliding-window`/`uint64`/1k at 60% and `string`/16k at 30%,
-`mixed-index`/`string`/1k at 38%, and `dedup-stream`/`uint64`/262k at 31%. That
-rate is a property of the layout on this machine, not of the number of samples:
-all seven were re-measured at a four times longer budget and did not improve.
-The other two are genuinely unresolved, with intervals that include zero:
-`build-growing`/`string`/2.1M at −1.9% [−3.4%, +2.6%] and
-`lookup-hit95-eqload`/`uint64`/2.1M at −4.2% [−26.3%, +16.6%]. All nine are in
-the CSV with their notes, and drawn grey in the charts.
+**The one cell not quoted above** is `lookup-hit30` with `string` keys at a
+thousand elements: +0.8% [−0.6%, +2.2%]. Three processes found Set3 faster and
+two found it slower, each confidently; the disagreement between them is the
+layout of memory in that process, not the code. It is in the CSV with its note,
+and drawn grey in the chart.
 
 ### What it costs
 

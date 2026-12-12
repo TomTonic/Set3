@@ -30,7 +30,7 @@ var generatedHashCache sync.Map // map[reflect.Type]HashFunction
 //     wyhash's own arithmetic over those words, which overlaps the work
 //     instead of making each field wait for the previous field's hash. See
 //     wordplan.go for which types qualify and wywords.go for the mixing;
-//     measured against the chain below it is 19% to 67% faster.
+//     measured against the chain below it is 17% to 60% faster.
 //   - Small op counts (1–8) produce dedicated closures with captured
 //     function pointers that Go can inline.
 //   - The general N-op path uses an array of (HashFunction, offset) pairs

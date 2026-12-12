@@ -22,7 +22,8 @@ groups of eight, each group guarded by a single 64-bit control word that holds
 one 7-bit hash fragment per slot, so a whole group is probed with a couple of
 integer operations and no SIMD instructions.
 
-The result is 10%-30% faster than map[T]struct{} at about 25% less memory.
+In the lab suite it is faster than map[T]struct{} in every workload that
+resolved, by a median of 38%, while holding 42% to 80% of the map's bytes.
 [Set3.RehashToCapacity] lets a caller trade one against the other explicitly.
 
 Start with [Empty], [EmptyWithCapacity], [From], or [FromArray]; every other
@@ -62,7 +63,7 @@ import (
 // the rule that keeps a churning set from drifting away from them.
 //
 // set3maxAvgGroupLoad is the operating point: a group holds eight slots and the
-// table is allowed to fill 6.5 of them on average, so a set runs at about 81%
+// table is allowed to fill 4.8 of them on average, so a set runs at up to 60%
 // occupancy against a native map's 47%. That is the whole of Set3's memory
 // advantage together with the unpadded slot, and it is also what makes its
 // probe sequences longer. RehashToCapacity moves the point per set; this is the

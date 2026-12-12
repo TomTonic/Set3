@@ -32,7 +32,10 @@ import "unsafe"
 //
 // wyBlock's shape consumes two words per multiply and, past six words, splits
 // the work across three independent lanes. Measured on six float64 fields,
-// hand-written against hand-written: 8.42 ns for the chain, 3.89 ns for this.
+// hand-written against hand-written: 8.42 ns for the chain, 3.89 ns for this
+// (single process, x86). The generated closures, pooled over six processes on
+// an M1 Pro, put the same shape at 11.15 ns against 6.27 ns; see
+// TestRtcompare_WordPathVsChain.
 //
 // # Why the words, and not the bytes
 //

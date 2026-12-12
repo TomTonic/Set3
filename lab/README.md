@@ -134,8 +134,8 @@ go run  -tags set3lab ./lab/cmd/setchart -in lab/results/setcompare
 
 The first command runs every cell in six child processes, one after another,
 with a fresh heap layout, a shuffled cell order and an alternating build order
-in each, and pools what they measured. That takes one to three hours on a quiet
-machine — several times what one process would, and the price of numbers that
+in each, and pools what they measured. That took five and a half hours on an
+M1 Pro — several times what one process would, and the price of numbers that
 survive a fresh start. The description of each cell (occupancy, allocation,
 hash route) and the memory pass involve no timing and run once, in the parent,
 afterwards. It writes `runtime.csv`, `memory.csv`, `loadcurve.csv` and

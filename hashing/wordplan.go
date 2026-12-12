@@ -16,7 +16,10 @@ import "unsafe"
 // is the whole reason this path is fast. Four richer designs were built and
 // measured against it on a six-field float64 struct, where the chain this
 // replaces costs 9.77 ns through the generated closure. The first row is what
-// shipped:
+// shipped. These are single-process figures from an x86 machine, taken before
+// the lab moved to rtcompare across processes; the four designs that lost are
+// no longer in the tree, so the table records the decision rather than
+// something that can be rerun:
 //
 //	one load width, one canonicalization branch per word   3.65 ns
 //	both load widths, so two branches per word             7.22 ns
@@ -44,7 +47,8 @@ import "unsafe"
 //   - strings. HashString is a real call, so the calls serialize whatever the
 //     data dependencies say; threading the seed through them is free and an
 //     extra mixing round is pure overhead. Measured on three string fields,
-//     lane mixing came out 6% slower than the chain.
+//     in the same single-process setup, lane mixing came out 6% slower than
+//     the chain.
 //   - byte blocks whose length is not a multiple of eight. wyBlock is already
 //     the right routine for them.
 //   - types mixing four- and eight-byte words, such as an int32 beside a
@@ -116,8 +120,8 @@ func canonF32FromBits(u uint32) uint32 {
 // sits. That is the same stance [read8] takes, for the same reason: Go's own
 // map hashing reads unaligned on every architecture it supports.
 //
-// It must stay inlinable. Measured with the call left standing, six words cost
-// 9.2 ns against 3.7 with it inlined, because every word's result is live at
+// It must stay inlinable. Measured with the call left standing (single process,
+// x86), six words cost 9.2 ns against 3.7 with it inlined, because every word's result is live at
 // once and the spills eat the whole gain.
 // TestWordReadersStayInlinable holds it.
 func wordAt8(p unsafe.Pointer, off uintptr, canon uint16) uint64 {

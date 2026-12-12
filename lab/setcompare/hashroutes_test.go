@@ -34,25 +34,21 @@ func HashSinkValue() uint64 { return hashSink }
 // TestStringHashRoutes measures what Set3 pays to hash a string against what
 // Go's own runtime pays for the same string.
 //
-// It exists to settle a question the suite raises but cannot answer. Set3 loses
-// the string lookup workloads, and the obvious explanation is the hash: the Go
-// runtime hashes strings with AES instructions on amd64 and arm64, and Set3 uses
-// a portable wyhash-derived routine that has no such shortcut. This comparison
-// checks that explanation instead of assuming it. When it was still a Go
-// benchmark — AMD Ryzen 9 7900, Go 1.26.8, 20-byte keys — it put the two
-// routines at 3.83 ns and 3.48 ns, a third of a nanosecond, which accounts for
-// the gap at a thousand elements (0.47 ns) and comes nowhere near the gap at a
-// quarter of a million (12.6 ns). Those figures predate rtcompare across
-// processes; rerun this before quoting them again.
+// It exists to settle a question the suite raises but cannot answer: how much
+// of a string lookup's cost is the hash. The Go runtime hashes strings with AES
+// instructions on amd64 and arm64, and Set3 uses a portable wyhash-derived
+// routine that has no such shortcut, so the hash is the obvious suspect
+// whenever string keys are Set3's weakest column. This comparison checks that
+// instead of assuming it.
 //
-// What is left as the candidate explanation is the load factor. Set3 fills to
-// 83% where the native map runs near 47%, which is the whole of Set3's memory
-// advantage and is bought with longer probe sequences. With a string key every
-// candidate slot in a probe costs a pointer dereference into scattered string
-// data, so a longer chain costs cache misses rather than instructions — which
-// is invisible in L1 and expensive out of it. That is a hypothesis this
-// comparison does not test; it is recorded here so that the next person does
-// not re-derive the part that has already been ruled out.
+// On an M1 Pro, Go 1.27.5, 20-byte keys, pooled over six processes, it put
+// Set3's routine at 4.11 ns against the runtime's 4.54 ns: 9.3% faster
+// [8.8%, 9.9%]. In that run the suite had no string cell losing to the native
+// map. When this was still a Go benchmark on an x86 machine, at a load factor
+// of 6.667, it put the two at 3.83 ns and 3.48 ns while Set3 lost several
+// string workloads; that the gap was far smaller than the losses at large
+// sizes pointed at the occupancy rather than the hash, and the default was
+// retuned to 4.8 since.
 //
 // Both routines hash the same 4096 member keys in the same order; a positive
 // delta means Set3's routine is faster.

@@ -39,7 +39,7 @@ func HashAsByteArray[K comparable](p unsafe.Pointer, seed uint64) uint64 {
 	// would take a slice header apart again to recover the pointer this
 	// function already holds. It is one step fewer, not a speed-up: measured on
 	// a nine-byte struct the difference was 6.13 ns against 6.25, inside the
-	// noise. What that size actually pays for is an extra layer of indirect
+	// noise, in a single-process measurement. What that size actually pays for is an extra layer of indirect
 	// call, because a type that is not raw-block eligible goes through the
 	// generated closure as well.
 	return wyBlock(p, size, seed)
