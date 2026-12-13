@@ -164,8 +164,13 @@ func hashesAsWord[T comparable]() bool {
 // The choice between hashWord and the function value is written out wherever an
 // element is hashed. As a method it exceeds the inlining budget and becomes a
 // call again. The unsafe.Sizeof in its condition is a constant, so for types of
-// any other size the compiler drops the branch. The function value gets the
-// address of a copy, so that the element itself can stay in a register.
+// any other size the compiler drops the branch.
+//
+// Both ways take the address of key, a copy, and never of the element: the
+// compiler keeps a variable in memory for the whole function once its address
+// is taken anywhere, even in a branch it drops. Assigning key back after the
+// call serves the way without one. A call loses all registers, and without the
+// assignment both ways would read the element from the stack from there on.
 //
 // TestHashWordIsTheLibraryHash holds it equal to hashing.WH64Det.
 func hashWord(val, seed uint64) uint64 {

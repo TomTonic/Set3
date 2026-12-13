@@ -205,8 +205,13 @@ func hashesAsWord[T comparable]() bool {
 // The choice between hashWord and the function value is written out wherever an
 // element is hashed. As a method it exceeds the inlining budget and becomes a
 // call again. The unsafe.Sizeof in its condition is a constant, so for types of
-// any other size the compiler drops the branch. The function value gets the
-// address of a copy, so that the element itself can stay in a register.
+// any other size the compiler drops the branch.
+//
+// Both ways take the address of key, a copy, and never of the element: the
+// compiler keeps a variable in memory for the whole function once its address
+// is taken anywhere, even in a branch it drops. Assigning key back after the
+// call serves the way without one. A call loses all registers, and without the
+// assignment both ways would read the element from the stack from there on.
 //
 // TestHashWordIsTheLibraryHash holds it equal to hashing.WH64Det.
 func hashWord(val, seed uint64) uint64 {
@@ -439,11 +444,11 @@ Example:
 */
 func (thisSet *Set3[T]) Contains(element T) bool {
 	var hash uint64
-	if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
-		hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+	if key := element; unsafe.Sizeof(key) == 8 && thisSet.wordKey {
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 	} else {
-		key := element
 		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
 	}
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		_, _, found := thisSet.findNaN(element, hash)
@@ -795,11 +800,11 @@ func (thisSet *Set3[T]) Add(element T) {
 		thisSet.grow()
 	}
 	var hash uint64
-	if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
-		hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+	if key := element; unsafe.Sizeof(key) == 8 && thisSet.wordKey {
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 	} else {
-		key := element
 		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
 	}
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		if _, _, found := thisSet.findNaN(element, hash); found {
@@ -989,11 +994,11 @@ Example:
 */
 func (thisSet *Set3[T]) Remove(element T) bool {
 	var hash uint64
-	if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
-		hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+	if key := element; unsafe.Sizeof(key) == 8 && thisSet.wordKey {
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 	} else {
-		key := element
 		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
 	}
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		g, s, found := thisSet.findNaN(element, hash)
@@ -1499,11 +1504,11 @@ func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 
 			// inlined and optimized Add implementation instead of Set3.Add(oldGroup.slot[s])
 			var hash uint64
-			if unsafe.Sizeof(elementToAdd) == 8 && thisSet.wordKey {
-				hash = hashWord(*(*uint64)(unsafe.Pointer(&elementToAdd)), thisSet.seed) //nolint:gosec
+			if key := elementToAdd; unsafe.Sizeof(key) == 8 && thisSet.wordKey {
+				hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 			} else {
-				key := elementToAdd
 				hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				elementToAdd = key
 			}
 			H2 := (hash & 0x0000_0000_0000_007f)
 			grpIdx := getGroupIndex(hash, uint64(newNumGroups))

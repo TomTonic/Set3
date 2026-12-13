@@ -31,21 +31,27 @@ import (
 var copiedFiles = []string{"set3.go", "compact.go"}
 
 // variants are the generated packages. direct64, directstr and threecall supply their own labHash; onecall calls the
-// routine through its function value.
-var variants = []string{"direct64", "directstr", "onecall", "threecall"}
+// routine through its function value. spilled hashes like the library but takes
+// the address of the element instead of a copy.
+var variants = []string{"direct64", "directstr", "onecall", "threecall", "spilled"}
 
 // hashCall matches every place the library hashes an element: the branch
 // between hashWord and the function value. It captures the indentation and the
 // element's name.
 var hashCall = regexp.MustCompile(`(?m)^(\t+)var hash uint64\n` +
-	`\t+if unsafe\.Sizeof\((\w+)\) == 8 && thisSet\.wordKey \{\n` +
+	`\t+if key := (\w+); unsafe\.Sizeof\(key\) == 8 && thisSet\.wordKey \{\n` +
 	`\t+hash = hashWord\(.*\n\t+\} else \{\n` +
-	`\t+key := \w+\n\t+hash = thisSet\.hash\(.*\n\t+\}\n`)
+	`\t+hash = thisSet\.hash\(.*\n\t+\w+ = key\n\t+\}\n`)
 
 // replacement is what a variant puts in place of each hash call.
 func replacement(pkg string) []byte {
 	if pkg == "onecall" {
 		return []byte("${1}hash := thisSet.hash(noescape(unsafe.Pointer(&$2)), thisSet.seed)\n")
+	}
+	if pkg == "spilled" {
+		return []byte("${1}var hash uint64\n${1}if unsafe.Sizeof($2) == 8 && thisSet.wordKey {\n" +
+			"${1}\thash = hashWord(*(*uint64)(unsafe.Pointer(&$2)), thisSet.seed)\n${1}} else {\n" +
+			"${1}\tkey := $2\n${1}\thash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)\n${1}}\n")
 	}
 	return []byte("${1}hash := labHash(thisSet.seed, thisSet.hash, $2)\n")
 }
