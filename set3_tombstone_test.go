@@ -23,19 +23,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testRuntimeHasher mirrors hashing.RuntimeHasher layout to inject a custom
-// hash function from tests.
-type testRuntimeHasher[K comparable] struct {
-	Seed uint64
-	Fn   hashing.HashFunction
-}
-
-// setTestHashFunction overrides the runtime hasher function for deterministic
-// collision/probing scenarios in tests.
+// setTestHashFunction overrides the set's hash function for deterministic
+// collision/probing scenarios in tests. It also turns off the inline hash for
+// 64-bit integers, which would bypass fn.
 func setTestHashFunction[K comparable](set *Set3[K], fn hashing.HashFunction) {
-	// gosec: deliberate reinterpret of an identical struct layout, guarded by
-	// TestMaphashSeedLayoutAssumptions in the hashing package.
-	(*testRuntimeHasher[K])(unsafe.Pointer(&set.hashFunction)).Fn = fn //nolint:gosec
+	set.hash = fn
+	set.wordKey = false
 }
 
 // findHashForGroupAndH2 returns a hash value that maps to targetGroup while

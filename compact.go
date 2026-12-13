@@ -14,7 +14,10 @@
 
 package set3
 
-import "math/bits"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 // In-place compaction: reclaiming tombstoned slots without allocating.
 //
@@ -85,7 +88,13 @@ func (thisSet *Set3[T]) compactInPlace() {
 			// slot and it has to be placed too.
 			for ctrlByteAt(groupCtrl[g], s) == set3Deleted {
 				element := groupSlot[g][s]
-				hash := thisSet.hashFunction.Hash(element)
+				var hash uint64
+				if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
+					hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+				} else {
+					key := element
+					hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				}
 				h2 := hash & 0x0000_0000_0000_007f
 				targetGroup, targetSlot := firstNonFull(groupCtrl, groupCount, hash)
 

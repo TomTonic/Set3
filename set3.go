@@ -52,6 +52,7 @@ import (
 	"math"
 	"math/bits"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"unsafe"
 
@@ -160,7 +161,11 @@ func set3hasZeroByte(x uint64) uint64 {
 
 // Set3 is a hash set of type K.
 type Set3[T comparable] struct {
-	hashFunction hashing.RuntimeHasher[T]
+	// seed and hash are the element hash: hash(&element, seed). Every operation
+	// hashes through them, or through hashWord when wordKey is set, with the
+	// same few lines written out; see hashWord for why they are not a method.
+	seed uint64
+	hash hashing.HashFunction
 	// nanEqual completes == for element types holding floats, so that a set
 	// treats every NaN as one value, as its hash already does. It is nil for
 	// every other type, and used only for elements holding a NaN; see holdsNaN.
@@ -170,6 +175,55 @@ type Set3[T comparable] struct {
 	resident     uint32
 	dead         uint32
 	elementLimit uint32
+	// wordKey selects hashWord over hash; see hashesAsWord.
+	wordKey bool
+}
+
+// hashesAsWord reports whether T's elements are hashed by hashWord: the 64-bit
+// integers, and types defined on them. Size alone cannot tell, because a
+// float64 is as wide but has to hash -0.0 like +0.0 and every NaN alike.
+func hashesAsWord[T comparable]() bool {
+	t := reflect.TypeFor[T]()
+	switch t.Kind() {
+	case reflect.Uint64, reflect.Int64, reflect.Uint, reflect.Int:
+		return t.Size() == 8 // int and uint are narrower on 32-bit platforms
+	default:
+		return false
+	}
+}
+
+// hashWord is hashing.WH64Det, repeated here so that it is inlined into Set3's
+// operations, which leaves a 64-bit integer element in its register and the
+// operation without a call.
+//
+// The repetition is needed because generic code is compiled in the program that
+// uses it, and Go 1.27 inlines the functions it calls only from packages that
+// program imports itself: set3, but not hashing. The same holds for noescape.
+// Reaching the hash through hashing.RuntimeHasher.Hash cost three nested calls
+// there, though not in the tests of this module, which import hashing.
+//
+// The choice between hashWord and the function value is written out wherever an
+// element is hashed. As a method it exceeds the inlining budget and becomes a
+// call again. The unsafe.Sizeof in its condition is a constant, so for types of
+// any other size the compiler drops the branch. The function value gets the
+// address of a copy, so that the element itself can stay in a register.
+//
+// TestHashWordIsTheLibraryHash holds it equal to hashing.WH64Det.
+func hashWord(val, seed uint64) uint64 {
+	hi, lo := bits.Mul64(val^hashing.P1, bits.RotateLeft64(val, 32)^seed)
+	hi, lo = bits.Mul64(hashing.M5^8, hi^lo)
+	return hi ^ lo
+}
+
+// noescape is hashing.Noescape, repeated here, directives included, so that it
+// is inlined; see hashWord. The contract is the original's: what is called with
+// the result must not retain it, which hashing.HashFunction demands.
+//
+//go:nosplit
+//go:nocheckptr
+func noescape(p unsafe.Pointer) unsafe.Pointer {
+	x := uintptr(p)
+	return unsafe.Pointer(x ^ 0) //nolint:govet,gosec,staticcheck // the pointer laundering is the whole point
 }
 
 /*
@@ -230,8 +284,11 @@ Example:
 func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] {
 	reqNrOfGroups := calcReqNrOfGroups(initialCapacity)
 	nrOfGroups := groupCountFor(reqNrOfGroups)
+	seed := randomSeed()
 	result := &Set3[T]{
-		hashFunction: hashing.MakeRuntimeHasher[T](randomSeed()),
+		seed:         seed,
+		hash:         hashing.MakeRuntimeHasher[T](seed).Func(),
+		wordKey:      hashesAsWord[T](),
 		nanEqual:     hashing.MakeNaNEqual[T](),
 		groupCtrl:    make([]uint64, nrOfGroups),
 		groupSlot:    make([][set3groupSize]T, nrOfGroups),
@@ -353,7 +410,9 @@ Example:
 */
 func (thisSet *Set3[T]) Clone() *Set3[T] {
 	result := &Set3[T]{
-		hashFunction: thisSet.hashFunction,
+		seed:         thisSet.seed,
+		hash:         thisSet.hash,
+		wordKey:      thisSet.wordKey,
 		nanEqual:     thisSet.nanEqual,
 		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
 		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),
@@ -379,7 +438,13 @@ Example:
 	b2 := set.Contains(4) // b2 will be false
 */
 func (thisSet *Set3[T]) Contains(element T) bool {
-	hash := thisSet.hashFunction.Hash(element)
+	var hash uint64
+	if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+	} else {
+		key := element
+		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	}
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		_, _, found := thisSet.findNaN(element, hash)
 		return found
@@ -729,7 +794,13 @@ func (thisSet *Set3[T]) Add(element T) {
 	if thisSet.resident >= thisSet.elementLimit {
 		thisSet.grow()
 	}
-	hash := thisSet.hashFunction.Hash(element)
+	var hash uint64
+	if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+	} else {
+		key := element
+		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	}
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		if _, _, found := thisSet.findNaN(element, hash); found {
 			return
@@ -917,7 +988,13 @@ Example:
 	set.Remove(0)	// set will still be empty
 */
 func (thisSet *Set3[T]) Remove(element T) bool {
-	hash := thisSet.hashFunction.Hash(element)
+	var hash uint64
+	if unsafe.Sizeof(element) == 8 && thisSet.wordKey {
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&element)), thisSet.seed) //nolint:gosec
+	} else {
+		key := element
+		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	}
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		g, s, found := thisSet.findNaN(element, hash)
 		if found {
@@ -1398,7 +1475,7 @@ func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 	oldGroupCtrl := thisSet.groupCtrl
 	oldGroupSlot := thisSet.groupSlot
 
-	thisSet.hashFunction.Seed = randomSeed() // new seed to break up the collision pattern that triggered this rehash
+	thisSet.seed = randomSeed() // new seed to break up the collision pattern that triggered this rehash
 	thisSet.groupCtrl = make([]uint64, newNumGroups)
 	thisSet.groupSlot = make([][set3groupSize]T, newNumGroups)
 	thisSet.elementLimit = uint32(float64(newNumGroups) * set3maxAvgGroupLoad)
@@ -1421,7 +1498,13 @@ func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 			elementToAdd := oldGroupSlot[oldGroupIndex][s]
 
 			// inlined and optimized Add implementation instead of Set3.Add(oldGroup.slot[s])
-			hash := thisSet.hashFunction.Hash(elementToAdd)
+			var hash uint64
+			if unsafe.Sizeof(elementToAdd) == 8 && thisSet.wordKey {
+				hash = hashWord(*(*uint64)(unsafe.Pointer(&elementToAdd)), thisSet.seed) //nolint:gosec
+			} else {
+				key := elementToAdd
+				hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+			}
 			H2 := (hash & 0x0000_0000_0000_007f)
 			grpIdx := getGroupIndex(hash, uint64(newNumGroups))
 			for {

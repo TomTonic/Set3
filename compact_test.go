@@ -332,9 +332,9 @@ func TestCompactInPlaceKeepsTheSeed(t *testing.T) {
 			set.Remove(i)
 		}
 	}
-	seed := set.hashFunction.Seed
+	seed := set.seed
 	set.compactInPlace()
-	require.Equal(t, seed, set.hashFunction.Seed, "compaction reseeded the hash, which invalidates every control byte")
+	require.Equal(t, seed, set.seed, "compaction reseeded the hash, which invalidates every control byte")
 }
 
 // TestCompactInPlaceIsANoOpWithoutTombstones checks the early return, including

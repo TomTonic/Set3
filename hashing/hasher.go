@@ -44,15 +44,24 @@ type RuntimeHasher[K comparable] struct {
 // Returns the hash of k under the seed this hasher was built with. There is no
 // error case; every value of a comparable type is hashable.
 //
-// Keep this a single expression. Splitting the call into "p := Noescape(...)"
-// followed by "return h.fn(p, h.Seed)" pushes the inline cost of the shape
-// instantiation past the compiler's budget of 80, and Hash then costs the
-// caller a real call frame on top of the indirect hash call. It measures:
-// Set3[uint64].Contains 3.67 ns inlined against 4.41 ns not, on Go 1.26.8, in a
-// single-process measurement on an x86 machine, before the lab moved to
-// rtcompare across processes.
+// Hash is for callers that import this package themselves. Generic code
+// instantiated in a program that does not import it reaches Hash, and Noescape
+// inside it, through real calls; package set3 therefore takes the routine from
+// [RuntimeHasher.Func] and calls it directly.
 func (h RuntimeHasher[K]) Hash(k K) uint64 {
 	return h.fn(Noescape(unsafe.Pointer(&k)), h.Seed) //nolint:gosec
+}
+
+// Func returns the hash routine chosen for K, the function Hash calls.
+//
+// Returns the function [MakeRuntimeHasher] selected; there is no error case.
+// Call it with a pointer to a K and the Seed to get what Hash returns.
+//
+// Use it to keep the routine and call it without the Hash wrapper, as package
+// set3 does. The caller then owns what Hash takes care of: the key's address
+// escapes unless it is passed through [Noescape].
+func (h RuntimeHasher[K]) Func() HashFunction {
+	return h.fn
 }
 
 // MakeRuntimeHasher chooses an efficient per-type hash function for the

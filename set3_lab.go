@@ -22,6 +22,7 @@ import "github.com/TomTonic/Set3/hashing"
 // the library's API.
 func EmptyWithCapacityAndHashFunction[T comparable](initialCapacity uint32, fn hashing.HashFunction) *Set3[T] {
 	s := EmptyWithCapacity[T](initialCapacity)
-	s.hashFunction = hashing.MakeRuntimeHasherWith[T](fn, s.hashFunction.Seed)
+	s.hash = fn
+	s.wordKey = false // or a 64-bit integer T would never reach fn
 	return s
 }
