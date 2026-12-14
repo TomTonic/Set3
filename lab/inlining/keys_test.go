@@ -40,3 +40,18 @@ func stringKey(id uint64) string {
 
 // uint64Key spreads the ids over the whole range, as real keys would.
 func uint64Key(id uint64) uint64 { return mix(id) }
+
+// uint32Key does the same for 32 bits, with murmur3's finalizer. That is a
+// bijection too, where the truncated uint64Key would repeat keys.
+func uint32Key(id uint64) uint32 {
+	z := uint32(id) //nolint:gosec // the ids are far below 2^32
+	z = (z ^ (z >> 16)) * 0x85ebca6b
+	z = (z ^ (z >> 13)) * 0xc2b2ae35
+	return z ^ (z >> 16)
+}
+
+// intKey and float32Key are the keys of the two types that share code with
+// these integers.
+func intKey(id uint64) int { return int(mix(id)) } //nolint:gosec // any bits will do
+
+func float32Key(id uint64) float32 { return float32(id) * 1.5 } // exact, so distinct, below 2^22

@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	set3 "github.com/TomTonic/Set3"
+	"github.com/TomTonic/Set3/lab/inlining/direct32"
 	"github.com/TomTonic/Set3/lab/inlining/direct64"
 	"github.com/TomTonic/Set3/lab/inlining/directstr"
 	"github.com/TomTonic/Set3/lab/inlining/onecall"
@@ -109,6 +110,9 @@ func TestVariantsBehaveAsTheLibrary(t *testing.T) {
 	checkAgainstMap[uint64](t, "onecall", onecall.Empty[uint64](), u)
 	checkAgainstMap[uint64](t, "threecall", threecall.Empty[uint64](), u)
 	checkAgainstMap[uint64](t, "direct64", direct64.Empty[uint64](), u)
+	checkAgainstMap[uint32](t, "library uint32", set3.Empty[uint32](), uint32Key)
+	checkAgainstMap[uint32](t, "onecall uint32", onecall.Empty[uint32](), uint32Key)
+	checkAgainstMap[uint32](t, "direct32", direct32.Empty[uint32](), uint32Key)
 	checkAgainstMap[string](t, "runtime hasher string", set3.EmptyWithCapacityAndHashFunction[string](0, RuntimeHasher[string]()), s)
 	checkAgainstMap[string](t, "onecall string", onecall.Empty[string](), s)
 	checkAgainstMap[string](t, "threecall string", threecall.Empty[string](), s)
@@ -149,5 +153,8 @@ func TestVariantsDoNotAllocate(t *testing.T) {
 	check("directstr", func() { dS.Add(s); _ = dS.Contains(s) })
 	three, threeS := threecall.From(k), threecall.From(s)
 	check("threecall", func() { three.Add(k); _ = three.Contains(k) })
+	d32, one32 := direct32.From[uint32](42), onecall.From[uint32](42)
+	check("direct32", func() { d32.Add(42); _ = d32.Contains(42) })
+	check("onecall uint32", func() { one32.Add(42); _ = one32.Contains(42) })
 	check("threecall string", func() { threeS.Add(s); _ = threeS.Contains(s) })
 }

@@ -31,33 +31,61 @@ func TestHashWordIsTheLibraryHash(t *testing.T) {
 	}
 }
 
+// TestHashHalfWordIsTheLibraryHash is TestHashWordIsTheLibraryHash for sets of
+// 32-bit integers: they, too, must spread their elements with the hash this
+// library has tested for quality.
+//
+// Set3 repeats hashing.WH32DetGR as hashHalfWord for the same reason.
+//
+// It compares the two over the extremes and random pairs of value and seed and
+// requires identical results.
+func TestHashHalfWordIsTheLibraryHash(t *testing.T) {
+	seeds := []uint64{0, 1, 1 << 63, ^uint64(0), hashing.P1}
+	for _, v := range []uint32{0, 1, 1 << 16, 1 << 31, ^uint32(0)} {
+		for _, seed := range seeds {
+			require.Equal(t, hashing.WH32DetGR(v, seed), hashHalfWord(v, seed), "value %#x, seed %#x", v, seed)
+		}
+	}
+	rng := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // reproducible test data
+	for range 10_000 {
+		v, seed := rng.Uint32(), rng.Uint64()
+		require.Equal(t, hashing.WH32DetGR(v, seed), hashHalfWord(v, seed), "value %#x, seed %#x", v, seed)
+	}
+}
+
 type hashTestID uint64
+
+type hashTestID32 int32
 
 // TestHashesAsWordOnlyForIntegers makes sure the shortcut for integers is
 // never taken for an element type whose equal values can differ in their bits,
 // which would make a set lose elements such as -0.0.
 //
-// Set3 hashes 64-bit integers without a function call; hashesAsWord decides at
+// Set3 hashes 64-bit and 32-bit integers without a function call; hashesAsWord decides at
 // construction which element types qualify.
 //
 // It asserts the decision for the integer types, a type defined on one, and
 // types of the same width that must not qualify.
 func TestHashesAsWordOnlyForIntegers(t *testing.T) {
 	type wrapped struct{ F float64 }
-	native := ^uint(0)>>63 == 1
 	for _, tc := range []struct {
 		name      string
 		got, want bool
 	}{
 		{"uint64 qualifies", hashesAsWord[uint64](), true},
 		{"int64 qualifies", hashesAsWord[int64](), true},
-		{"int qualifies where it has 64 bits", hashesAsWord[int](), native},
-		{"uint qualifies where it has 64 bits", hashesAsWord[uint](), native},
+		{"int qualifies", hashesAsWord[int](), true},
+		{"uint qualifies", hashesAsWord[uint](), true},
 		{"a type defined on uint64 qualifies", hashesAsWord[hashTestID](), true},
 		{"float64 does not", hashesAsWord[float64](), false},
 		{"a struct around a float64 does not", hashesAsWord[wrapped](), false},
 		{"complex64 does not", hashesAsWord[complex64](), false},
-		{"uint32 does not", hashesAsWord[uint32](), false},
+		{"uint32 qualifies", hashesAsWord[uint32](), true},
+		{"int32 qualifies", hashesAsWord[int32](), true},
+		{"a type defined on int32 qualifies", hashesAsWord[hashTestID32](), true},
+		{"float32 does not", hashesAsWord[float32](), false},
+		{"a four-byte array does not", hashesAsWord[[4]byte](), false},
+		{"uint16 does not", hashesAsWord[uint16](), false},
 		{"a pointer does not", hashesAsWord[*int](), false},
 		{"an interface does not", hashesAsWord[any](), false},
 		{"string does not", hashesAsWord[string](), false},
@@ -94,7 +122,7 @@ func checkHashPath[T comparable](t *testing.T, key func(int) T) {
 // holds whatever its element type, after growing, removing, cloning and
 // rehashing.
 //
-// Set3 hashes 64-bit integers inline and every other type through a function
+// Set3 hashes 64-bit and 32-bit integers inline and every other type through a function
 // value, and both choices are written out in Contains, Add, Remove, the rehash
 // and the compaction. A place that chose differently would lose elements.
 //
@@ -111,6 +139,13 @@ func TestElementsAreFoundOnEveryHashPath(t *testing.T) {
 		checkHashPath(t, func(i int) pair { return pair{uint32(i), 7} }) //nolint:gosec
 	})
 	t.Run("uint32", func(t *testing.T) { checkHashPath(t, func(i int) uint32 { return uint32(i) }) }) //nolint:gosec
+	t.Run("type defined on int32", func(t *testing.T) {
+		checkHashPath(t, func(i int) hashTestID32 { return -hashTestID32(i) }) //nolint:gosec
+	})
+	t.Run("float32", func(t *testing.T) { checkHashPath(t, func(i int) float32 { return float32(i) / 7 }) })
+	t.Run("four-byte array", func(t *testing.T) {
+		checkHashPath(t, func(i int) [4]byte { return [4]byte{byte(i), byte(i >> 8), 7, 9} }) //nolint:gosec
+	})
 	t.Run("any", func(t *testing.T) { checkHashPath(t, func(i int) any { return i }) })
 }
 
@@ -133,7 +168,7 @@ func checkNoAllocs[T comparable](t *testing.T, present, absent T) {
 // Set3 hands the hash function a pointer to the element; only noescape keeps
 // the compiler from moving the element to the heap for that.
 //
-// It asserts zero allocations for an integer, which is hashed without a
+// It asserts zero allocations for integers, which are hashed without a
 // pointer, and for a string, a float and structs, which are not.
 func TestOperationsDoNotAllocateForTheHash(t *testing.T) {
 	type small struct{ a, b uint32 }
@@ -142,6 +177,7 @@ func TestOperationsDoNotAllocateForTheHash(t *testing.T) {
 		F float64
 	}
 	t.Run("uint64", func(t *testing.T) { checkNoAllocs[uint64](t, 1, 2) })
+	t.Run("uint32", func(t *testing.T) { checkNoAllocs[uint32](t, 1, 2) })
 	t.Run("string", func(t *testing.T) { checkNoAllocs(t, "present", "absent") })
 	t.Run("float64", func(t *testing.T) { checkNoAllocs(t, 1.5, 2.5) })
 	t.Run("eight-byte struct", func(t *testing.T) { checkNoAllocs(t, small{a: 1}, small{b: 1}) })

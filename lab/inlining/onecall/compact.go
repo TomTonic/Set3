@@ -79,7 +79,9 @@ func (thisSet *Set3[T]) compactInPlace() {
 			// slot and it has to be placed too.
 			for ctrlByteAt(groupCtrl[g], s) == set3Deleted {
 				element := groupSlot[g][s]
-				hash := thisSet.hash(noescape(unsafe.Pointer(&element)), thisSet.seed)
+				key := element
+				hash := thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)
+				element = key
 				h2 := hash & 0x0000_0000_0000_007f
 				targetGroup, targetSlot := firstNonFull(groupCtrl, groupCount, hash)
 

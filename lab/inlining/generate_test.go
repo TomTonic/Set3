@@ -30,23 +30,26 @@ import (
 // scaffolding and has no place in a copy.
 var copiedFiles = []string{"set3.go", "compact.go"}
 
-// variants are the generated packages. direct64, directstr and threecall supply their own labHash; onecall calls the
-// routine through its function value. spilled hashes like the library but takes
-// the address of the element instead of a copy.
-var variants = []string{"direct64", "directstr", "onecall", "threecall", "spilled"}
+// variants are the generated packages. direct64, direct32, directstr and
+// threecall supply their own labHash; onecall calls the
+// routine through its function value. spilled hashes 64-bit integers like the
+// library but takes the address of the element instead of a copy, and calls the
+// function value for everything else.
+var variants = []string{"direct64", "direct32", "directstr", "onecall", "threecall", "spilled"}
 
-// hashCall matches every place the library hashes an element: the branch
-// between hashWord and the function value. It captures the indentation and the
-// element's name.
+// hashCall matches every place the library hashes an element: the choice
+// between hashWord, hashHalfWord and the function value. It captures the
+// indentation and the element's name.
 var hashCall = regexp.MustCompile(`(?m)^(\t+)var hash uint64\n` +
-	`\t+if key := (\w+); unsafe\.Sizeof\(key\) == 8 && thisSet\.wordKey \{\n` +
-	`\t+hash = hashWord\(.*\n\t+\} else \{\n` +
-	`\t+hash = thisSet\.hash\(.*\n\t+\w+ = key\n\t+\}\n`)
+	`\t+switch key := (\w+); \{\n` +
+	`\t+case unsafe\.Sizeof\(key\) == 8 && thisSet\.wordKey:\n\t+hash = hashWord\(.*\n` +
+	`\t+case unsafe\.Sizeof\(key\) == 4 && thisSet\.wordKey:\n\t+hash = hashHalfWord\(.*\n` +
+	`\t+default:\n\t+hash = thisSet\.hash\(.*\n\t+\w+ = key\n\t+\}\n`)
 
 // replacement is what a variant puts in place of each hash call.
 func replacement(pkg string) []byte {
 	if pkg == "onecall" {
-		return []byte("${1}hash := thisSet.hash(noescape(unsafe.Pointer(&$2)), thisSet.seed)\n")
+		return []byte("${1}key := $2\n${1}hash := thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)\n${1}$2 = key\n")
 	}
 	if pkg == "spilled" {
 		return []byte("${1}var hash uint64\n${1}if unsafe.Sizeof($2) == 8 && thisSet.wordKey {\n" +

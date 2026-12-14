@@ -33,11 +33,12 @@ import (
 
 // The builds, by the name each comparison uses:
 //
-//	prod       the library: no call for a 64-bit integer, one indirect call else
+//	prod       the library: no call for a 64- or 32-bit integer, one indirect
+//	           call else
 //	threecall  the library as users ran it before: call Hash, call Noescape,
 //	           indirect call, for every type
 //	onecall    one indirect call for every type
-//	direct     uint64: no call and no choice; string: one static call to HashString
+//	direct     uint64, uint32: no call and no choice; string: one static call to HashString
 //	runtime    the library with the map's hasher: one indirect call
 //
 // prod vs threecall is what the change brought users, prod vs onecall what the

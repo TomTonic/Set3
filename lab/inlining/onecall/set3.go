@@ -121,8 +121,9 @@ func set3hasZeroByte(x uint64) uint64 {
 // Set3 is a hash set of type K.
 type Set3[T comparable] struct {
 	// seed and hash are the element hash: hash(&element, seed). Every operation
-	// hashes through them, or through hashWord when wordKey is set, with the
-	// same few lines written out; see hashWord for why they are not a method.
+	// hashes through them, or through hashWord or hashHalfWord when wordKey is
+	// set, with the same few lines written out; see hashWord for why they are
+	// not a method.
 	seed uint64
 	hash hashing.HashFunction
 	// nanEqual completes == for element types holding floats, so that a set
@@ -134,18 +135,19 @@ type Set3[T comparable] struct {
 	resident     uint32
 	dead         uint32
 	elementLimit uint32
-	// wordKey selects hashWord over hash; see hashesAsWord.
+	// wordKey selects hashWord or hashHalfWord, by the size of T, over hash;
+	// see hashesAsWord.
 	wordKey bool
 }
 
-// hashesAsWord reports whether T's elements are hashed by hashWord: the 64-bit
-// integers, and types defined on them. Size alone cannot tell, because a
-// float64 is as wide but has to hash -0.0 like +0.0 and every NaN alike.
+// hashesAsWord reports whether T's elements are hashed inline: the 64-bit and
+// 32-bit integers, by hashWord and hashHalfWord, and types defined on them.
+// Size alone cannot tell, because a float64 is as wide as a uint64 but has to
+// hash -0.0 like +0.0 and every NaN alike.
 func hashesAsWord[T comparable]() bool {
-	t := reflect.TypeFor[T]()
-	switch t.Kind() {
-	case reflect.Uint64, reflect.Int64, reflect.Uint, reflect.Int:
-		return t.Size() == 8 // int and uint are narrower on 32-bit platforms
+	switch reflect.TypeFor[T]().Kind() {
+	case reflect.Uint64, reflect.Int64, reflect.Uint32, reflect.Int32, reflect.Uint, reflect.Int:
+		return true // int and uint are one or the other, depending on the platform
 	default:
 		return false
 	}
@@ -163,19 +165,29 @@ func hashesAsWord[T comparable]() bool {
 //
 // The choice between hashWord and the function value is written out wherever an
 // element is hashed. As a method it exceeds the inlining budget and becomes a
-// call again. The unsafe.Sizeof in its condition is a constant, so for types of
-// any other size the compiler drops the branch.
+// call again. The unsafe.Sizeof in its conditions is a constant, so the compiler
+// keeps only the branch for the size at hand, and none for any other size.
 //
-// Both ways take the address of key, a copy, and never of the element: the
+// Every way takes the address of key, a copy, and never of the element: the
 // compiler keeps a variable in memory for the whole function once its address
 // is taken anywhere, even in a branch it drops. Assigning key back after the
 // call serves the way without one. A call loses all registers, and without the
-// assignment both ways would read the element from the stack from there on.
+// assignment all ways would read the element from the stack from there on.
 //
 // TestHashWordIsTheLibraryHash holds it equal to hashing.WH64Det.
 func hashWord(val, seed uint64) uint64 {
 	hi, lo := bits.Mul64(val^hashing.P1, bits.RotateLeft64(val, 32)^seed)
 	hi, lo = bits.Mul64(hashing.M5^8, hi^lo)
+	return hi ^ lo
+}
+
+// hashHalfWord is hashing.WH32DetGR, repeated here for the 32-bit integers for
+// the reason given on hashWord. TestHashHalfWordIsTheLibraryHash holds the two
+// equal.
+func hashHalfWord(val uint32, seed uint64) uint64 {
+	a := hashing.GoldenRatio32 * uint64(val)
+	hi, lo := bits.Mul64(a^hashing.P1, a^seed)
+	hi, lo = bits.Mul64(hashing.M5^4, hi^lo)
 	return hi ^ lo
 }
 
@@ -402,7 +414,9 @@ Example:
 	b2 := set.Contains(4) // b2 will be false
 */
 func (thisSet *Set3[T]) Contains(element T) bool {
-	hash := thisSet.hash(noescape(unsafe.Pointer(&element)), thisSet.seed)
+	key := element
+	hash := thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)
+	element = key
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		_, _, found := thisSet.findNaN(element, hash)
 		return found
@@ -752,7 +766,9 @@ func (thisSet *Set3[T]) Add(element T) {
 	if thisSet.resident >= thisSet.elementLimit {
 		thisSet.grow()
 	}
-	hash := thisSet.hash(noescape(unsafe.Pointer(&element)), thisSet.seed)
+	key := element
+	hash := thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)
+	element = key
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		if _, _, found := thisSet.findNaN(element, hash); found {
 			return
@@ -940,7 +956,9 @@ Example:
 	set.Remove(0)	// set will still be empty
 */
 func (thisSet *Set3[T]) Remove(element T) bool {
-	hash := thisSet.hash(noescape(unsafe.Pointer(&element)), thisSet.seed)
+	key := element
+	hash := thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)
+	element = key
 	if thisSet.nanEqual != nil && holdsNaN(element) {
 		g, s, found := thisSet.findNaN(element, hash)
 		if found {
@@ -1444,7 +1462,9 @@ func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 			elementToAdd := oldGroupSlot[oldGroupIndex][s]
 
 			// inlined and optimized Add implementation instead of Set3.Add(oldGroup.slot[s])
-			hash := thisSet.hash(noescape(unsafe.Pointer(&elementToAdd)), thisSet.seed)
+			key := elementToAdd
+			hash := thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed)
+			elementToAdd = key
 			H2 := (hash & 0x0000_0000_0000_007f)
 			grpIdx := getGroupIndex(hash, uint64(newNumGroups))
 			for {

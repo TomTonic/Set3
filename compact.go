@@ -89,9 +89,12 @@ func (thisSet *Set3[T]) compactInPlace() {
 			for ctrlByteAt(groupCtrl[g], s) == set3Deleted {
 				element := groupSlot[g][s]
 				var hash uint64
-				if key := element; unsafe.Sizeof(key) == 8 && thisSet.wordKey {
+				switch key := element; {
+				case unsafe.Sizeof(key) == 8 && thisSet.wordKey:
 					hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
-				} else {
+				case unsafe.Sizeof(key) == 4 && thisSet.wordKey:
+					hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				default:
 					hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 					element = key
 				}
