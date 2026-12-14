@@ -25,10 +25,10 @@ import (
 
 // setTestHashFunction overrides the set's hash function for deterministic
 // collision/probing scenarios in tests. It also turns off the inline hash for
-// integers, which would bypass fn.
+// integers and floats, which would bypass fn.
 func setTestHashFunction[K comparable](set *Set3[K], fn hashing.HashFunction) {
 	set.hash = fn
-	set.wordKey = false
+	set.wordKey, set.floatKey = false, false
 }
 
 // findHashForGroupAndH2 returns a hash value that maps to targetGroup while

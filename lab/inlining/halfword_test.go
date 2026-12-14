@@ -94,8 +94,7 @@ func onecallStructure[T comparable](size int, table []T) workload.Structure[*one
 // these integers before.
 //
 // For uint32 it compares the library with onecall, and direct with the library
-// for what is left to gain. float32 has the same size and so pays for the
-// choice of hash without using it. int went from a call to Splitmix64 to the
+// for what is left to gain. int went from a call to Splitmix64 to the
 // inline uint64 hash. A positive delta means the first-named build is faster.
 func TestRtcompare_HalfWordLookup(t *testing.T) {
 	var pairs []multiproc.Pair
@@ -104,7 +103,6 @@ func TestRtcompare_HalfWordLookup(t *testing.T) {
 		pairs = append(pairs,
 			measure.Pair(n("uint32 prod vs onecall"), lookupProd(size, uint32Key), lookupOnecall(size, uint32Key)),
 			measure.Pair(n("uint32 direct vs prod"), lookupDirect32(size), lookupProd(size, uint32Key)),
-			measure.Pair(n("float32 prod vs onecall"), lookupProd(size, float32Key), lookupOnecall(size, float32Key)),
 			measure.Pair(n("int prod vs onecall"), lookupProd(size, intKey), lookupOnecall(size, intKey)))
 	}
 	runCapped(t, multiproc.Pairs(pairs...))

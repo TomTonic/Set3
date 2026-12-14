@@ -121,9 +121,9 @@ func set3hasZeroByte(x uint64) uint64 {
 // Set3 is a hash set of type K.
 type Set3[T comparable] struct {
 	// seed and hash are the element hash: hash(&element, seed). Every operation
-	// hashes through them, or through hashWord or hashHalfWord when wordKey is
-	// set, with the same few lines written out; see hashWord for why they are
-	// not a method.
+	// hashes through them, or inline when wordKey or floatKey is set, with
+	// the same few lines written out; see hashWord for why they are not a
+	// method.
 	seed uint64
 	hash hashing.HashFunction
 	// nanEqual completes == for element types holding floats, so that a set
@@ -138,6 +138,9 @@ type Set3[T comparable] struct {
 	// wordKey selects hashWord or hashHalfWord, by the size of T, over hash;
 	// see hashesAsWord.
 	wordKey bool
+	// floatKey does the same for floats, whose bits need folding first; see
+	// hashesAsFloat. Never set together with wordKey.
+	floatKey bool
 }
 
 // hashesAsWord reports whether T's elements are hashed inline: the 64-bit and
@@ -148,6 +151,18 @@ func hashesAsWord[T comparable]() bool {
 	switch reflect.TypeFor[T]().Kind() {
 	case reflect.Uint64, reflect.Int64, reflect.Uint32, reflect.Int32, reflect.Uint, reflect.Int:
 		return true // int and uint are one or the other, depending on the platform
+	default:
+		return false
+	}
+}
+
+// hashesAsFloat reports whether T's elements are hashed inline after foldFloat64
+// or inside hashFloat32: float64, float32 and types defined on them. A struct
+// or array around a float is not among them and keeps its generated hash.
+func hashesAsFloat[T comparable]() bool {
+	switch reflect.TypeFor[T]().Kind() {
+	case reflect.Float64, reflect.Float32:
+		return true
 	default:
 		return false
 	}
@@ -189,6 +204,39 @@ func hashHalfWord(val uint32, seed uint64) uint64 {
 	hi, lo := bits.Mul64(a^hashing.P1, a^seed)
 	hi, lo = bits.Mul64(hashing.M5^4, hi^lo)
 	return hi ^ lo
+}
+
+// foldFloat64 gives float64 bit patterns that a set must not tell apart one
+// common pattern: -0.0 becomes +0.0, and every NaN the same NaN. hashWord of the
+// result is hashing.HashF64WHdet.
+//
+// It repeats the test package hashing uses for floats inside structs; see
+// canonF64FromBits there for why it looks at the bits and how one comparison
+// finds every NaN. TestFloatHashesAreTheLibraryHashes holds the results equal.
+func foldFloat64(u uint64) uint64 {
+	a := u << 1 // without the sign
+	if a == 0 {
+		return 0
+	}
+	if a > 0xffe0000000000000 { // +Inf << 1
+		return 0x7ff8000000000000
+	}
+	return u
+}
+
+// hashFloat32 is hashing.HashF32SM on the bits of the element: the folding of
+// foldFloat64 for 32 bits, the result doubled up and mixed by splitmix64.
+func hashFloat32(u uint32, seed uint64) uint64 {
+	a := u << 1
+	if a == 0 {
+		u = 0
+	} else if a > 0xff000000 { // +Inf << 1
+		u = 0x7fc00000
+	}
+	x := (seed ^ 0x0000000100000001*uint64(u)) + 0x9E3779B97F4A7C15
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EB
+	return x ^ (x >> 31)
 }
 
 // noescape is hashing.Noescape, repeated here, directives included, so that it
@@ -265,6 +313,7 @@ func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] {
 		seed:         seed,
 		hash:         hashing.MakeRuntimeHasher[T](seed).Func(),
 		wordKey:      hashesAsWord[T](),
+		floatKey:     hashesAsFloat[T](),
 		nanEqual:     hashing.MakeNaNEqual[T](),
 		groupCtrl:    make([]uint64, nrOfGroups),
 		groupSlot:    make([][set3groupSize]T, nrOfGroups),
@@ -389,6 +438,7 @@ func (thisSet *Set3[T]) Clone() *Set3[T] {
 		seed:         thisSet.seed,
 		hash:         thisSet.hash,
 		wordKey:      thisSet.wordKey,
+		floatKey:     thisSet.floatKey,
 		nanEqual:     thisSet.nanEqual,
 		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
 		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),

@@ -50,8 +50,7 @@ func uint32Key(id uint64) uint32 {
 	return z ^ (z >> 16)
 }
 
-// intKey and float32Key are the keys of the two types that share code with
-// these integers.
+// intKey and float32Key make distinct keys of their types.
 func intKey(id uint64) int { return int(mix(id)) } //nolint:gosec // any bits will do
 
 func float32Key(id uint64) float32 { return float32(id) * 1.5 } // exact, so distinct, below 2^22

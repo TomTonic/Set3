@@ -38,12 +38,14 @@ var copiedFiles = []string{"set3.go", "compact.go"}
 var variants = []string{"direct64", "direct32", "directstr", "onecall", "threecall", "spilled"}
 
 // hashCall matches every place the library hashes an element: the choice
-// between hashWord, hashHalfWord and the function value. It captures the
+// between the inline hashes and the function value. It captures the
 // indentation and the element's name.
 var hashCall = regexp.MustCompile(`(?m)^(\t+)var hash uint64\n` +
 	`\t+switch key := (\w+); \{\n` +
 	`\t+case unsafe\.Sizeof\(key\) == 8 && thisSet\.wordKey:\n\t+hash = hashWord\(.*\n` +
+	`\t+case unsafe\.Sizeof\(key\) == 8 && thisSet\.floatKey:\n\t+hash = hashWord\(foldFloat64\(.*\n` +
 	`\t+case unsafe\.Sizeof\(key\) == 4 && thisSet\.wordKey:\n\t+hash = hashHalfWord\(.*\n` +
+	`\t+case unsafe\.Sizeof\(key\) == 4 && thisSet\.floatKey:\n\t+hash = hashFloat32\(.*\n` +
 	`\t+default:\n\t+hash = thisSet\.hash\(.*\n\t+\w+ = key\n\t+\}\n`)
 
 // replacement is what a variant puts in place of each hash call.

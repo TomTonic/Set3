@@ -92,8 +92,12 @@ func (thisSet *Set3[T]) compactInPlace() {
 				switch key := element; {
 				case unsafe.Sizeof(key) == 8 && thisSet.wordKey:
 					hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				case unsafe.Sizeof(key) == 8 && thisSet.floatKey:
+					hash = hashWord(foldFloat64(*(*uint64)(unsafe.Pointer(&key))), thisSet.seed) //nolint:gosec
 				case unsafe.Sizeof(key) == 4 && thisSet.wordKey:
 					hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				case unsafe.Sizeof(key) == 4 && thisSet.floatKey:
+					hash = hashFloat32(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 				default:
 					hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 					element = key

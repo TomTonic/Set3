@@ -33,7 +33,7 @@ import (
 
 // The builds, by the name each comparison uses:
 //
-//	prod       the library: no call for a 64- or 32-bit integer, one indirect
+//	prod       the library: no call for a 64- or 32-bit integer or float, one indirect
 //	           call else
 //	threecall  the library as users ran it before: call Hash, call Noescape,
 //	           indirect call, for every type
