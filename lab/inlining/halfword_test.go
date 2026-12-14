@@ -123,7 +123,7 @@ func TestRtcompare_HalfWordMutation(t *testing.T) {
 	opt := workloadOptions(cfg)
 	for _, size := range sizes() {
 		n := func(w string) string { return fmt.Sprintf("mutate %s/%d", w, size) }
-		t32, err := keyTable(size, cfg, uint32Key)
+		t32, err := idTable(size, cfg, uint32Key)
 		if err != nil {
 			t.Fatal(err)
 		}

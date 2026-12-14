@@ -95,16 +95,16 @@ type hashTestFloat float64
 
 type hashTestID32 int32
 
-// TestHashesAsWordOnlyForIntegers makes sure the shortcut for integers is
+// TestHashesAsWordOnlyForPlainBits makes sure the shortcut for plain words is
 // never taken for an element type whose equal values can differ in their bits,
 // which would make a set lose elements such as -0.0.
 //
-// Set3 hashes 64-bit and 32-bit integers without a function call; hashesAsWord decides at
+// Set3 hashes integers of 64 and 32 bits and pointers without a function call; hashesAsWord decides at
 // construction which element types qualify.
 //
-// It asserts the decision for the integer types, a type defined on one, and
+// It asserts the decision for the integer and pointer types, types defined on them, and
 // types of the same width that must not qualify.
-func TestHashesAsWordOnlyForIntegers(t *testing.T) {
+func TestHashesAsWordOnlyForPlainBits(t *testing.T) {
 	type wrapped struct{ F float64 }
 	for _, tc := range []struct {
 		name      string
@@ -124,7 +124,11 @@ func TestHashesAsWordOnlyForIntegers(t *testing.T) {
 		{"float32 does not", hashesAsWord[float32](), false},
 		{"a four-byte array does not", hashesAsWord[[4]byte](), false},
 		{"uint16 does not", hashesAsWord[uint16](), false},
-		{"a pointer does not", hashesAsWord[*int](), false},
+		{"uintptr qualifies", hashesAsWord[uintptr](), true},
+		{"a pointer qualifies", hashesAsWord[*int](), true},
+		{"unsafe.Pointer qualifies", hashesAsWord[unsafe.Pointer](), true},
+		{"a channel qualifies", hashesAsWord[chan int](), true},
+		{"a struct around a pointer does not", hashesAsWord[struct{ p *int }](), false},
 		{"an interface does not", hashesAsWord[any](), false},
 		{"string does not", hashesAsWord[string](), false},
 	} {
@@ -212,7 +216,7 @@ func checkHashPath[T comparable](t *testing.T, key func(int) T) {
 // holds whatever its element type, after growing, removing, cloning and
 // rehashing.
 //
-// Set3 hashes integers and floats of 64 and 32 bits inline and every other type through a function
+// Set3 hashes pointers, integers and floats of 64 and 32 bits inline and every other type through a function
 // value, and both choices are written out in Contains, Add, Remove, the rehash
 // and the compaction. A place that chose differently would lose elements.
 //
@@ -232,6 +236,13 @@ func TestElementsAreFoundOnEveryHashPath(t *testing.T) {
 	t.Run("type defined on int32", func(t *testing.T) {
 		checkHashPath(t, func(i int) hashTestID32 { return -hashTestID32(i) }) //nolint:gosec
 	})
+	pointees, channels := make([]int, 6000), make([]chan int, 6000)
+	for i := range channels {
+		channels[i] = make(chan int)
+	}
+	t.Run("pointer", func(t *testing.T) { checkHashPath(t, func(i int) *int { return &pointees[i] }) })
+	t.Run("channel", func(t *testing.T) { checkHashPath(t, func(i int) chan int { return channels[i] }) })
+	t.Run("uintptr", func(t *testing.T) { checkHashPath(t, func(i int) uintptr { return uintptr(i) * 4096 }) }) //nolint:gosec
 	t.Run("float32", func(t *testing.T) { checkHashPath(t, func(i int) float32 { return float32(i) / 7 }) })
 	t.Run("four-byte array", func(t *testing.T) {
 		checkHashPath(t, func(i int) [4]byte { return [4]byte{byte(i), byte(i >> 8), 7, 9} }) //nolint:gosec
@@ -258,8 +269,8 @@ func checkNoAllocs[T comparable](t *testing.T, present, absent T) {
 // Set3 hands the hash function a pointer to the element; only noescape keeps
 // the compiler from moving the element to the heap for that.
 //
-// It asserts zero allocations for integers and floats, which are hashed
-// without a pointer, and for a string and structs, which are not.
+// It asserts zero allocations for integers, floats and pointers, which are
+// hashed without a pointer, and for a string and structs, which are not.
 func TestOperationsDoNotAllocateForTheHash(t *testing.T) {
 	type small struct{ a, b uint32 }
 	type large struct {
@@ -268,6 +279,7 @@ func TestOperationsDoNotAllocateForTheHash(t *testing.T) {
 	}
 	t.Run("uint64", func(t *testing.T) { checkNoAllocs[uint64](t, 1, 2) })
 	t.Run("uint32", func(t *testing.T) { checkNoAllocs[uint32](t, 1, 2) })
+	t.Run("pointer", func(t *testing.T) { checkNoAllocs(t, new(int), new(int)) })
 	t.Run("string", func(t *testing.T) { checkNoAllocs(t, "present", "absent") })
 	t.Run("float64", func(t *testing.T) { checkNoAllocs(t, 1.5, 2.5) })
 	t.Run("float32", func(t *testing.T) { checkNoAllocs[float32](t, 1.5, 2.5) })

@@ -54,3 +54,17 @@ func uint32Key(id uint64) uint32 {
 func intKey(id uint64) int { return int(mix(id)) } //nolint:gosec // any bits will do
 
 func float32Key(id uint64) float32 { return float32(id) * 1.5 } // exact, so distinct, below 2^22
+
+type pointee [48]byte
+
+var pointees []*pointee
+
+// pointerKey returns the address of an object allocated for id on first use, so
+// that the keys are addresses the allocator handed out. Both candidates of a
+// comparison get the same ones. The ids must be small and consecutive.
+func pointerKey(id uint64) *pointee {
+	for uint64(len(pointees)) <= id {
+		pointees = append(pointees, new(pointee))
+	}
+	return pointees[id]
+}

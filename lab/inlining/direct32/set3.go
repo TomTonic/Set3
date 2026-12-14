@@ -143,14 +143,19 @@ type Set3[T comparable] struct {
 	floatKey bool
 }
 
-// hashesAsWord reports whether T's elements are hashed inline: the 64-bit and
-// 32-bit integers, by hashWord and hashHalfWord, and types defined on them.
+// hashesAsWord reports whether T's elements are hashed inline by their bits, by
+// hashWord and hashHalfWord: the 64-bit and 32-bit integers, pointers and
+// channels, and types defined on them. Addresses are close together and multiples
+// of eight or more, but hashWord spreads them like random numbers;
+// TestAddressesSpreadLikeRandom in lab/hashquality shows it.
+//
 // Size alone cannot tell, because a float64 is as wide as a uint64 but has to
 // hash -0.0 like +0.0 and every NaN alike.
 func hashesAsWord[T comparable]() bool {
 	switch reflect.TypeFor[T]().Kind() {
-	case reflect.Uint64, reflect.Int64, reflect.Uint32, reflect.Int32, reflect.Uint, reflect.Int:
-		return true // int and uint are one or the other, depending on the platform
+	case reflect.Uint64, reflect.Int64, reflect.Uint32, reflect.Int32, reflect.Uint, reflect.Int,
+		reflect.Uintptr, reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
+		return true // from reflect.Uint on, the platform decides between the two
 	default:
 		return false
 	}

@@ -114,6 +114,8 @@ func TestVariantsBehaveAsTheLibrary(t *testing.T) {
 	checkAgainstMap[float32](t, "library float32", set3.Empty[float32](), float32Key)
 	checkAgainstMap[float64](t, "onecall float64", onecall.Empty[float64](), floatKey)
 	checkAgainstMap[float32](t, "onecall float32", onecall.Empty[float32](), float32Key)
+	checkAgainstMap[*pointee](t, "library pointer", set3.Empty[*pointee](), pointerKey)
+	checkAgainstMap[*pointee](t, "onecall pointer", onecall.Empty[*pointee](), pointerKey)
 	checkAgainstMap[uint32](t, "library uint32", set3.Empty[uint32](), uint32Key)
 	checkAgainstMap[uint32](t, "onecall uint32", onecall.Empty[uint32](), uint32Key)
 	checkAgainstMap[uint32](t, "direct32", direct32.Empty[uint32](), uint32Key)

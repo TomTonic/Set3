@@ -33,7 +33,7 @@ import (
 
 // The builds, by the name each comparison uses:
 //
-//	prod       the library: no call for a 64- or 32-bit integer or float, one indirect
+//	prod       the library: no call for a 64- or 32-bit integer or float or a pointer, one indirect
 //	           call else
 //	threecall  the library as users ran it before: call Hash, call Noescape,
 //	           indirect call, for every type
@@ -281,7 +281,17 @@ func runCapped(t *testing.T, suite func(*multiproc.Process) error) {
 
 // keyTable maps every element ID the workload streams for size can use to its
 // key, so that the replay reads a key instead of computing one.
+//
+// key receives the 64-bit key workload derives from the ID. A key function that
+// cannot keep 64 bits apart needs idTable.
 func keyTable[T any](size int, cfg workload.Config, key func(uint64) T) ([]T, error) {
+	return idTable(size, cfg, func(id uint64) T { return key(cfg.Key(uint32(id))) }) //nolint:gosec
+}
+
+// idTable is keyTable for key functions that need the small, consecutive ID
+// itself: those of 32-bit types, which would repeat keys otherwise, and
+// pointerKey, which allocates an object per ID.
+func idTable[T any](size int, cfg workload.Config, key func(uint64) T) ([]T, error) {
 	var maxID uint32
 	for _, stream := range []func(int, workload.Config) ([]workload.Op, error){workload.Build, workload.Cycle} {
 		ops, err := stream(size, cfg)
@@ -294,7 +304,7 @@ func keyTable[T any](size int, cfg workload.Config, key func(uint64) T) ([]T, er
 	}
 	table := make([]T, maxID+1)
 	for id := range table {
-		table[id] = key(cfg.Key(uint32(id))) //nolint:gosec
+		table[id] = key(uint64(id)) //nolint:gosec
 	}
 	return table, nil
 }

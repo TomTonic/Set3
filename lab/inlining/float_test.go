@@ -70,7 +70,7 @@ func TestRtcompare_FloatMutation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t32, err := keyTable(size, cfg, float32Key)
+		t32, err := idTable(size, cfg, float32Key)
 		if err != nil {
 			t.Fatal(err)
 		}
