@@ -113,6 +113,7 @@ second time:
    | --- | --- |
    | `SET3_HASH32_EXHAUSTIVE=1` | full 2^32 ranking sweep in `hashquality` |
    | `SET3_HASH32_EXHAUSTIVE_WORKERS=n` | worker count for that sweep |
+   | `SET3_STRING_HASH=name` | string hash the SMHasher suite examines: `HashString` (default), `StringPar`, `StringFold`, `StringWide`, `StringMaphash`, or `StringSIMD` in a build with `GOEXPERIMENT=simd` on arm64 |
    | `SET3_HASH_EXHAUSTIVE_MULTI=1` | exhaustive multi-criteria ranking |
    | `SET3_HASH_RANK_SEEDS=n` | number of seeds in the ranking runs |
    | `SET3_RTCOMPARE_SIZE=n` | elements at rest in the `setbench` comparisons (16384 by default) |

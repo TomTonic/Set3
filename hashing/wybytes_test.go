@@ -262,6 +262,59 @@ func TestNoSeedIndependentErasure(t *testing.T) {
 	}
 }
 
+// TestLanesDoNotCancel makes sure nobody can choose keys that all collide in
+// every set, whatever its seed: such keys would turn each lookup into a walk
+// through all of them, and drawing a new seed would not help.
+//
+// It guards the parallel lanes of the byte hash. Their products are XORed, so
+// two lanes with equal products erase their words from the hash. That must take
+// knowledge of the seed. It once did not: the lanes' secrets differed by
+// public constants, and every other test passed.
+//
+// For every two sixteen-byte blocks of a key and every two of the public
+// constants it builds keys whose blocks are equal up to the XOR of the constants,
+// in this and in exchanged word order, and requires different hashes.
+func TestLanesDoNotCancel(t *testing.T) {
+	constants := []uint64{0, P0, P1, P2, P3, M5}
+	rng := &testRNG{s: 0xcafe}
+	for _, n := range []int{32, 40, 48, 64, 96, 112, 128, 160} {
+		starts := []int{n - 16}
+		for off := 0; off+16 <= n-16; off += 16 {
+			starts = append(starts, off)
+		}
+		for _, i := range starts {
+			for _, j := range starts {
+				if i == j {
+					continue
+				}
+				for _, c := range constants {
+					for _, d := range constants {
+						for _, swap := range []bool{false, true} {
+							seed, seen := rng.next(), map[uint64]bool{}
+							for range 16 {
+								buf := make([]byte, n)
+								x, y := rng.next(), rng.next()
+								putWord(buf, i, x)
+								putWord(buf, i+8, y)
+								if swap {
+									x, y = y, x
+								}
+								putWord(buf, j, x^c^d)
+								putWord(buf, j+8, y)
+								seen[HashBytesBlock(seed, buf)] = true
+							}
+							if len(seen) != 16 {
+								t.Fatalf("n=%d, blocks at %d and %d, constants %#x and %#x, exchanged %v: 16 keys have %d hashes",
+									n, i, j, c, d, swap, len(seen))
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // TestErasureDoesNotSurviveAReseed pins the property Set3 depends on where the
 // reference cannot promise more.
 //

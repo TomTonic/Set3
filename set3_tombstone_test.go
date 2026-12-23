@@ -28,7 +28,7 @@ import (
 // integers and floats, which would bypass fn.
 func setTestHashFunction[K comparable](set *Set3[K], fn hashing.HashFunction) {
 	set.hash = fn
-	set.wordKey, set.floatKey = false, false
+	set.wordKey, set.floatKey, set.stringKey = false, false, false
 }
 
 // findHashForGroupAndH2 returns a hash value that maps to targetGroup while

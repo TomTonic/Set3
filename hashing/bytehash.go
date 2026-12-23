@@ -48,15 +48,70 @@ func HashAsByteArray[K comparable](p unsafe.Pointer, seed uint64) uint64 {
 // HashString hashes a Go string by reading its bytes directly through pointer
 // arithmetic, avoiding slice creation.
 //
-// It shares its body with HashBytesBlock, so a string and a byte slice holding
-// the same bytes hash to the same value.
+// A string and a byte slice holding the same bytes hash to the same value: the
+// body is that of wyBlock, where it is explained, repeated here because a set
+// of strings reaches this function through a pointer and a second call would cost
+// it 8 % of a lookup. Change both or neither; TestStringAndByteSliceAgree fails
+// otherwise.
 func HashString(p unsafe.Pointer, seed uint64) uint64 {
-	s := *(*string)(p)
-	n := len(s)
-	if n == 0 {
-		return wyBlock(nil, 0, seed)
+	str := *(*string)(p)
+	s := len(str)
+	p = unsafe.Pointer(unsafe.StringData(str)) //nolint:gosec
+	k0, k1 := seed^P0, seed^P1
+	if s <= 16 {
+		var a, b uint64
+		switch {
+		case s >= 8:
+			a, b = read8(p, 0), read8(p, s-8)
+		case s >= 4:
+			a, b = read4(p, 0), read4(p, s-4)
+		case s > 0:
+			a = read3(p, s)
+		default:
+			return k0
+		}
+		return wyFinal(a, b, s, k1, k0)
 	}
-	return wyBlock(unsafe.Pointer(unsafe.StringData(s)), n, seed) //nolint:gosec
+	if s <= 48 {
+		h := Mix(read8(p, 0)^k1, read8(p, 8)^k0) ^ Mix(read8(p, s-16)^laneKey2(seed), read8(p, s-8)^k0)
+		if s > 32 {
+			h ^= Mix(read8(p, 16)^laneKey3(seed), read8(p, 24)^k0)
+		}
+		return Mix(M5^uint64(s), h) //nolint:gosec
+	}
+	l, s1, s2 := s, k0, k0
+	for ; l > 48; l -= 48 {
+		k0 = Mix(read8(p, 0)^k1, read8(p, 8)^k0)
+		s1 = Mix(read8(p, 16)^laneKey2(seed), read8(p, 24)^s1)
+		s2 = Mix(read8(p, 32)^laneKey3(seed), read8(p, 40)^s2)
+		p = unsafe.Add(p, 48) //nolint:gosec
+	}
+	k0 ^= s1 ^ s2
+	for ; l > 16; l -= 16 {
+		k0 = Mix(read8(p, 0)^k1, read8(p, 8)^k0)
+		p = unsafe.Add(p, 16) //nolint:gosec
+	}
+	return wyFinal(read8(p, l-16), read8(p, l-8), s, k1, k0)
+}
+
+// HashLongString hashes a Go string with hash/maphash, which uses the AES
+// instructions of the processor where there are any.
+//
+// p must point to a string; seed selects the hash as for every [HashFunction].
+//
+// Returns a hash that differs from [HashString]'s for the same string and
+// seed, and that changes from one start of the program to the next. There is no
+// error case.
+//
+// Use it for strings longer than about 128 bytes, where it overtakes
+// HashString: by about a quarter of a lookup at 256 bytes on an Apple M1 Pro. A
+// caller that uses both must decide by the length alone, so that equal strings
+// get equal hashes. Decide before the call, as package set3 does: were
+// HashString to call this function, every short string would pay for it.
+func HashLongString(p unsafe.Pointer, seed uint64) uint64 {
+	// maphash.String would cut the string into pieces of 128 bytes, which is
+	// slower than HashString; Comparable hands it over whole.
+	return maphash.Comparable(SeedToMaphashSeed(seed), *(*string)(p))
 }
 
 // HashFallbackMaphash is the generic fallback hasher which uses stdlib

@@ -76,7 +76,8 @@ func (h RuntimeHasher[K]) Func() HashFunction {
 //     kind rather than by concrete type, so named types such as
 //     "type UserID uint64" take the same fast path as uint64.
 //  3. Layouts that are safe to hash as a raw byte block (no padding, no
-//     floats, no blank fields) use [HashAsByteArray].
+//     floats, no blank fields) get the routine written for their size, or
+//     [HashAsByteArray] if there is none; the hashes are the same.
 //  4. Everything else is handed to [GenerateHashFunction], which builds a
 //     reflection-free closure for structs and arrays containing floats,
 //     strings or padding.
@@ -134,7 +135,12 @@ func MakeRuntimeHasher[K comparable](seed uint64) RuntimeHasher[K] {
 		case CanUseUnsafeRawByteBlockHasherType(t).Eligible:
 			// Fast path for layouts that are safe for raw byte-block hashing
 			// according to Go equality semantics.
-			h.fn = HashAsByteArray[K]
+			// The size is known now, so a routine made for it is stored
+			// itself: through HashAsByteArray, which looks it up for every
+			// hash, a lookup of three uint64 took 12 % longer.
+			if h.fn = fixedSizeByteBlockHasher(int(t.Size())); h.fn == nil { //nolint:gosec
+				h.fn = HashAsByteArray[K]
+			}
 		default:
 			// Reflection-based generator produces a fast, type-specific hash
 			// closure (e.g. for structs with padding, floats, strings, or

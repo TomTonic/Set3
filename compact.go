@@ -17,6 +17,8 @@ package set3
 import (
 	"math/bits"
 	"unsafe"
+
+	"github.com/TomTonic/Set3/hashing"
 )
 
 // In-place compaction: reclaiming tombstoned slots without allocating.
@@ -98,6 +100,9 @@ func (thisSet *Set3[T]) compactInPlace() {
 					hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 				case unsafe.Sizeof(key) == 4 && thisSet.floatKey:
 					hash = hashFloat32(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				case unsafe.Sizeof(key) == unsafe.Sizeof("") && thisSet.stringKey && isLongString(unsafe.Pointer(&key)): //nolint:gosec
+					hash = hashing.HashLongString(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+					element = key
 				default:
 					hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
 					element = key

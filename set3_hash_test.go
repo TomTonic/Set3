@@ -3,6 +3,8 @@ package set3
 import (
 	"math"
 	"math/rand/v2"
+	"strconv"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -93,6 +95,8 @@ type hashTestID uint64
 
 type hashTestFloat float64
 
+type hashTestString string
+
 type hashTestID32 int32
 
 // TestHashesAsWordOnlyForPlainBits makes sure the shortcut for plain words is
@@ -161,6 +165,29 @@ func TestHashesAsFloatOnlyForFloats(t *testing.T) {
 		{"an interface does not", hashesAsFloat[any](), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, tc.got) })
+	}
+}
+
+// TestLongStringsHaveTheirOwnHash makes sure a set of strings takes the hash
+// that is fastest for the length of each, and that no other element type is
+// ever read as a string.
+//
+// Set3 hashes strings of more than maxShortString bytes with
+// hashing.HashLongString and all others through its function value.
+//
+// It checks which sets have the shortcut, and on which side of the limit
+// strings around it fall.
+func TestLongStringsHaveTheirOwnHash(t *testing.T) {
+	require.True(t, Empty[string]().stringKey)
+	require.True(t, Empty[hashTestString]().stringKey)
+	require.True(t, Empty[string]().Clone().stringKey)
+	require.False(t, Empty[any]().stringKey, "an interface is as wide as a string")
+	require.False(t, Empty[complex128]().stringKey)
+	require.False(t, Empty[[2]uint64]().stringKey)
+	require.False(t, Empty[struct{ s string }]().stringKey, "structs keep their generated hash")
+	for n, want := range map[int]bool{0: false, 1: false, maxShortString: false, maxShortString + 1: true} {
+		s := strings.Repeat("x", n)
+		require.Equal(t, want, isLongString(unsafe.Pointer(&s)), "%d bytes", n) //nolint:gosec
 	}
 }
 
@@ -248,6 +275,17 @@ func TestElementsAreFoundOnEveryHashPath(t *testing.T) {
 		checkHashPath(t, func(i int) [4]byte { return [4]byte{byte(i), byte(i >> 8), 7, 9} }) //nolint:gosec
 	})
 	t.Run("any", func(t *testing.T) { checkHashPath(t, func(i int) any { return i }) })
+	t.Run("short and long strings", func(t *testing.T) {
+		checkHashPath(t, func(i int) string { return strconv.Itoa(i) + strings.Repeat("x", i%300) + "/" + strconv.Itoa(i) })
+	})
+	t.Run("type defined on string", func(t *testing.T) {
+		checkHashPath(t, func(i int) hashTestString {
+			return hashTestString(strings.Repeat("x", maxShortString-3+i%8) + strconv.Itoa(i%8) + "/" + strconv.Itoa(i))
+		})
+	})
+	t.Run("sixteen-byte struct", func(t *testing.T) {
+		checkHashPath(t, func(i int) [2]uint64 { return [2]uint64{uint64(i), 1 << 40} }) //nolint:gosec
+	})
 }
 
 // checkNoAllocs requires lookups, adds of a present element and removals of an
@@ -270,7 +308,7 @@ func checkNoAllocs[T comparable](t *testing.T, present, absent T) {
 // the compiler from moving the element to the heap for that.
 //
 // It asserts zero allocations for integers, floats and pointers, which are
-// hashed without a pointer, and for a string and structs, which are not.
+// hashed without a pointer, and for strings and structs, which are not.
 func TestOperationsDoNotAllocateForTheHash(t *testing.T) {
 	type small struct{ a, b uint32 }
 	type large struct {
@@ -281,6 +319,8 @@ func TestOperationsDoNotAllocateForTheHash(t *testing.T) {
 	t.Run("uint32", func(t *testing.T) { checkNoAllocs[uint32](t, 1, 2) })
 	t.Run("pointer", func(t *testing.T) { checkNoAllocs(t, new(int), new(int)) })
 	t.Run("string", func(t *testing.T) { checkNoAllocs(t, "present", "absent") })
+	long := strings.Repeat("x", 2*maxShortString)
+	t.Run("long string", func(t *testing.T) { checkNoAllocs(t, long, long+"y") })
 	t.Run("float64", func(t *testing.T) { checkNoAllocs(t, 1.5, 2.5) })
 	t.Run("float32", func(t *testing.T) { checkNoAllocs[float32](t, 1.5, 2.5) })
 	t.Run("eight-byte struct", func(t *testing.T) { checkNoAllocs(t, small{a: 1}, small{b: 1}) })

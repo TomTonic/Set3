@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"unsafe"
 
 	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/lab/hashalt"
 )
 
 // Why this suite is here rather than a home-grown one
@@ -48,16 +50,43 @@ import (
 // covers.
 const fixedSeed = uint64(0x243f6a8885a308d3)
 
+// testedStringHash is the hash the suite examines: the shipping one, or the
+// candidate from lab/hashalt that SET3_STRING_HASH names.
+var testedStringHash = func() hashing.HashFunction {
+	switch name := os.Getenv("SET3_STRING_HASH"); name {
+	case "", "HashString":
+		return hashing.HashString
+	case "StringPar":
+		return hashalt.StringPar
+	case "StringFold":
+		return hashalt.StringFold
+	case "StringWide":
+		return hashalt.StringWide
+	case "StringMaphash":
+		return hashalt.StringMaphash
+	case "StringSIMD":
+		if hashalt.SIMDString() == nil {
+			panic("StringSIMD needs GOEXPERIMENT=simd on arm64")
+		}
+		return hashalt.SIMDString()
+	default:
+		panic("unknown SET3_STRING_HASH " + name)
+	}
+}()
+
+// bytesHash relies on a byte slice hashing like the string of its bytes, which
+// TestStringAndByteSliceAgree in package hashing holds.
 func bytesHash(b []byte) uint64 {
-	return hashing.HashBytesBlock(fixedSeed, b)
+	s := unsafe.String(unsafe.SliceData(b), len(b))
+	return testedStringHash(unsafe.Pointer(&s), fixedSeed)
 }
 
 func stringHash(s string) uint64 {
-	return hashing.HashString(unsafe.Pointer(&s), fixedSeed) //nolint:gosec
+	return testedStringHash(unsafe.Pointer(&s), fixedSeed)
 }
 
 func seededStringHash(s string, seed uint64) uint64 {
-	return hashing.HashString(unsafe.Pointer(&s), seed) //nolint:gosec
+	return testedStringHash(unsafe.Pointer(&s), seed)
 }
 
 const hashSize = 64

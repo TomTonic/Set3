@@ -68,37 +68,31 @@ func mixWords2(w0, w1, seed uint64) uint64 {
 
 // mixWords3 hashes three words as wyBlock hashes twenty-four bytes.
 //
-// Twenty-four bytes take the reference's default branch: one sixteen-byte
-// round, and then a closing pair that overlaps back into what the round
-// already consumed. That overlap is why w1 appears twice; it is the
-// reference's behaviour, not a transcription slip.
+// From 17 to 48 bytes wyBlock mixes the first and the last sixteen bytes side
+// by side. At twenty-four these overlap, which is why w1 appears twice; it is
+// not a transcription slip.
 func mixWords3(w0, w1, w2, seed uint64) uint64 {
-	k1 := seed ^ P1
-	s := Mix(w0^k1, w1^(seed^P0))
-	return wyFinal(w1, w2, 24, k1, s)
+	k0 := seed ^ P0
+	return Mix(M5^24, Mix(w0^seed^P1, w1^k0)^Mix(w1^laneKey2(seed), w2^k0))
 }
 
 // mixWords4 hashes four words as wyBlock hashes thirty-two bytes.
 func mixWords4(w0, w1, w2, w3, seed uint64) uint64 {
-	k1 := seed ^ P1
-	s := Mix(w0^k1, w1^(seed^P0))
-	return wyFinal(w2, w3, 32, k1, s)
+	k0 := seed ^ P0
+	return Mix(M5^32, Mix(w0^seed^P1, w1^k0)^Mix(w2^laneKey2(seed), w3^k0))
 }
 
-// mixWords5 hashes five words as wyBlock hashes forty bytes.
+// mixWords5 hashes five words as wyBlock hashes forty bytes, whose second and
+// last sixteen overlap in w3.
 func mixWords5(w0, w1, w2, w3, w4, seed uint64) uint64 {
-	k1 := seed ^ P1
-	s := Mix(w0^k1, w1^(seed^P0))
-	s = Mix(w2^k1, w3^s)
-	return wyFinal(w3, w4, 40, k1, s)
+	k0 := seed ^ P0
+	return Mix(M5^40, Mix(w0^seed^P1, w1^k0)^Mix(w3^laneKey2(seed), w4^k0)^Mix(w2^laneKey3(seed), w3^k0))
 }
 
 // mixWords6 hashes six words as wyBlock hashes forty-eight bytes.
 func mixWords6(w0, w1, w2, w3, w4, w5, seed uint64) uint64 {
-	k1 := seed ^ P1
-	s := Mix(w0^k1, w1^(seed^P0))
-	s = Mix(w2^k1, w3^s)
-	return wyFinal(w4, w5, 48, k1, s)
+	k0 := seed ^ P0
+	return Mix(M5^48, Mix(w0^seed^P1, w1^k0)^Mix(w4^laneKey2(seed), w5^k0)^Mix(w2^laneKey3(seed), w3^k0))
 }
 
 // mixWords7 hashes seven words as wyBlock hashes fifty-six bytes.
@@ -109,7 +103,7 @@ func mixWords6(w0, w1, w2, w3, w4, w5, seed uint64) uint64 {
 func mixWords7(w0, w1, w2, w3, w4, w5, w6, seed uint64) uint64 {
 	k1 := seed ^ P1
 	s0 := seed ^ P0
-	k2, k3 := k1^P1^P2, k1^P1^P3
+	k2, k3 := laneKey2(seed), laneKey3(seed)
 	a := Mix(w0^k1, w1^s0)
 	b := Mix(w2^k2, w3^s0)
 	c := Mix(w4^k3, w5^s0)
@@ -120,7 +114,7 @@ func mixWords7(w0, w1, w2, w3, w4, w5, w6, seed uint64) uint64 {
 func mixWords8(w0, w1, w2, w3, w4, w5, w6, w7, seed uint64) uint64 {
 	k1 := seed ^ P1
 	s0 := seed ^ P0
-	k2, k3 := k1^P1^P2, k1^P1^P3
+	k2, k3 := laneKey2(seed), laneKey3(seed)
 	a := Mix(w0^k1, w1^s0)
 	b := Mix(w2^k2, w3^s0)
 	c := Mix(w4^k3, w5^s0)

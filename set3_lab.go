@@ -23,6 +23,6 @@ import "github.com/TomTonic/Set3/hashing"
 func EmptyWithCapacityAndHashFunction[T comparable](initialCapacity uint32, fn hashing.HashFunction) *Set3[T] {
 	s := EmptyWithCapacity[T](initialCapacity)
 	s.hash = fn
-	s.wordKey, s.floatKey = false, false // or an integer or float T would never reach fn
+	s.wordKey, s.floatKey, s.stringKey = false, false, false // or some elements would never reach fn
 	return s
 }

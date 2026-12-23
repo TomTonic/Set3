@@ -121,9 +121,9 @@ func set3hasZeroByte(x uint64) uint64 {
 // Set3 is a hash set of type K.
 type Set3[T comparable] struct {
 	// seed and hash are the element hash: hash(&element, seed). Every operation
-	// hashes through them, or inline when wordKey or floatKey is set, with
-	// the same few lines written out; see hashWord for why they are not a
-	// method.
+	// hashes through them, or inline when wordKey or floatKey is set, or
+	// through hashing.HashLongString for long strings, with the same few lines
+	// written out; see hashWord for why they are not a method.
 	seed uint64
 	hash hashing.HashFunction
 	// nanEqual completes == for element types holding floats, so that a set
@@ -141,6 +141,9 @@ type Set3[T comparable] struct {
 	// floatKey does the same for floats, whose bits need folding first; see
 	// hashesAsFloat. Never set together with wordKey.
 	floatKey bool
+	// stringKey sends long strings to hashing.HashLongString instead of hash;
+	// see isLongString. Set for string and types defined on it.
+	stringKey bool
 }
 
 // hashesAsWord reports whether T's elements are hashed inline by their bits, by
@@ -172,6 +175,19 @@ func hashesAsFloat[T comparable]() bool {
 		return false
 	}
 }
+
+// maxShortString is the length up to which a string is hashed by
+// hashing.HashString. In TestRtcompare_LongStrings (lab/inlining) it was as fast
+// as hash/maphash at 128 bytes, faster at 100 and slower at 192.
+const maxShortString = 128
+
+// isLongString reports whether the string at p goes to hashing.HashLongString.
+//
+// The set asks and not HashString, because a function that may call another
+// sets up a stack frame at its start for every string it gets, long or short.
+// That cost short strings 3 to 6 % of a lookup in TestRtcompare_StringFork. The
+// set's operations have a frame anyway.
+func isLongString(p unsafe.Pointer) bool { return len(*(*string)(p)) > maxShortString }
 
 // hashWord is hashing.WH64Det, repeated here so that it is inlined into Set3's
 // operations, which leaves a 64-bit integer element in its register and the
@@ -319,6 +335,7 @@ func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] {
 		hash:         hashing.MakeRuntimeHasher[T](seed).Func(),
 		wordKey:      hashesAsWord[T](),
 		floatKey:     hashesAsFloat[T](),
+		stringKey:    reflect.TypeFor[T]().Kind() == reflect.String,
 		nanEqual:     hashing.MakeNaNEqual[T](),
 		groupCtrl:    make([]uint64, nrOfGroups),
 		groupSlot:    make([][set3groupSize]T, nrOfGroups),
@@ -444,6 +461,7 @@ func (thisSet *Set3[T]) Clone() *Set3[T] {
 		hash:         thisSet.hash,
 		wordKey:      thisSet.wordKey,
 		floatKey:     thisSet.floatKey,
+		stringKey:    thisSet.stringKey,
 		nanEqual:     thisSet.nanEqual,
 		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
 		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),
