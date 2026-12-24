@@ -182,5 +182,18 @@ that reads as an assertion (e.g. `"returns error for empty input"`).
 - Experimental code, benchmark drivers, and suites that run longer than a few
   seconds belong in `lab/` behind the `set3lab` build tag, never in the
   default build.
+- `NOTICE` records attribution for code inherited from the upstream
+  `dolthub/swiss` fork.
 - Community files (`CONTRIBUTING.md`, `SECURITY.md`) and tool configuration
   that GitHub accepts there live in `.github/`.
+
+## Release Notes
+
+Handled by the `release-notes` agent (symlinked from `go-project-defaults`'s
+`.claude/agents/release-notes.md` into `~/.claude/agents/` — see
+[go-project-defaults's README](https://github.com/TomTonic/go-project-defaults#claude-code-agents-symlink-into-claudeagents)
+for setup). Project-specific parameters (core dependency, tag scheme
+quirks, pre-vetted non-applicable advisories) live in
+`.claude/release-notes.yml` — copy `release-notes.example.yml` from
+[go-project-defaults](https://github.com/TomTonic/go-project-defaults) and
+customize.
