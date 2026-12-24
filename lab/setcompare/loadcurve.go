@@ -132,9 +132,14 @@ type loadCurveCell struct {
 	size    int
 }
 
+// loadCurveCells lists the pass's cells. It leaves out int, whose curve is that
+// of uint64: same size, same hash, same map code.
 func loadCurveCells(cfg Config) []loadCurveCell {
 	var cells []loadCurveCell
 	for _, keyType := range cfg.KeyTypes {
+		if keyType == keyTypeInt {
+			continue
+		}
 		for _, size := range cfg.LoadCurveSizes {
 			cells = append(cells, loadCurveCell{keyType, size})
 		}

@@ -2,39 +2,42 @@
 
 ### Set3 against `map[T]struct{}`
 
-go1.27.5 darwin/arm64, 10 CPUs · measured 2026-12-12 · rtcompare, 95% intervals
+go1.27.5 darwin/arm64, 10 CPUs · measured 2026-12-23 · rtcompare, 95% intervals
 
 | Workload | key type | sizes measured | Set3 vs. native map | resolved |
 | --- | --- | --- | --- | --- |
-| `build-presized` | uint64 | 1k – 2.1M | +37% to +73% | 4/4 |
-| `build-presized` | string | 1k – 2.1M | +27% to +67% | 4/4 |
-| `build-presized` | struct3x64 | 1k – 2.1M | +48% to +70% | 4/4 |
-| `build-growing` | uint64 | 1k – 2.1M | +43% to +47% | 4/4 |
-| `build-growing` | string | 1k – 2.1M | +23% to +32% | 4/4 |
-| `dedup-stream` | uint64 | 1k – 2.1M | +29% to +34% | 4/4 |
-| `dedup-stream` | string | 1k – 2.1M | +7% to +12% | 4/4 |
-| `dedup-stream` | struct3x64 | 1k – 2.1M | +23% to +28% | 4/4 |
-| `lookup-hit30` | uint64 | 1k – 2.1M | +24% to +40% | 4/4 |
-| `lookup-hit30` | string | 1k – 2.1M | +1% to +22% | 3/4 |
-| `lookup-hit30` | struct3x64 | 1k – 2.1M | +20% to +44% | 4/4 |
-| `lookup-hit95` | uint64 | 1k – 2.1M | +26% to +36% | 4/4 |
-| `lookup-hit95` | struct3x64 | 1k – 2.1M | +26% to +42% | 4/4 |
-| `lookup-hit30-eqload` | uint64 | 1k – 2.1M | +31% to +45% | 4/4 |
-| `lookup-hit30-eqload` | string | 1k – 2.1M | +4% to +25% | 4/4 |
-| `lookup-hit30-eqload` | struct3x64 | 1k – 2.1M | +25% to +43% | 4/4 |
-| `lookup-hit95-eqload` | uint64 | 1k – 2.1M | +28% to +38% | 4/4 |
-| `lookup-hit95-eqload` | struct3x64 | 1k – 2.1M | +29% to +39% | 4/4 |
-| `sliding-window` | uint64 | 1k – 2.1M | +60% to +63% | 4/4 |
-| `sliding-window` | string | 1k – 2.1M | +42% to +56% | 4/4 |
-| `churn-fresh` | uint64 | 1k – 2.1M | +53% to +62% | 4/4 |
-| `churn-fresh` | struct3x64 | 1k – 2.1M | +18% to +56% | 4/4 |
-| `mixed-index` | uint64 | 1k – 2.1M | +32% to +49% | 4/4 |
-| `mixed-index` | string | 1k – 2.1M | +13% to +30% | 4/4 |
-| `graph-visited` | uint64 | 1k – 262k | +25% to +42% | 3/3 |
-| `intersect` | uint64 | 1k – 2.1M | +47% to +65% | 4/4 |
-| `intersect` | string | 1k – 2.1M | +27% to +53% | 4/4 |
+| `build-presized` | uint64 | 1k – 2.1M | +42% to +74% | 4/4 |
+| `build-presized` | string | 1k – 2.1M | +33% to +68% | 4/4 |
+| `build-presized` | struct3x64 | 1k – 2.1M | +46% to +75% | 4/4 |
+| `build-growing` | uint64 | 1k – 2.1M | +52% to +54% | 4/4 |
+| `build-growing` | string | 1k – 2.1M | +29% to +35% | 4/4 |
+| `build-growing` | int | 1k – 2.1M | +53% to +54% | 4/4 |
+| `dedup-stream` | uint64 | 1k – 2.1M | +37% to +42% | 4/4 |
+| `dedup-stream` | string | 1k – 2.1M | +9% to +18% | 4/4 |
+| `dedup-stream` | struct3x64 | 1k – 2.1M | +32% to +37% | 4/4 |
+| `lookup-hit30` | uint64 | 1k – 2.1M | +29% to +50% | 4/4 |
+| `lookup-hit30` | string | 1k – 2.1M | +10% to +27% | 4/4 |
+| `lookup-hit30` | struct3x64 | 1k – 2.1M | +26% to +51% | 4/4 |
+| `lookup-hit30` | int | 1k – 2.1M | +29% to +46% | 4/4 |
+| `lookup-hit95` | uint64 | 1k – 2.1M | +33% to +41% | 4/4 |
+| `lookup-hit95` | struct3x64 | 1k – 2.1M | +35% to +48% | 4/4 |
+| `lookup-hit30-eqload` | uint64 | 1k – 2.1M | +36% to +48% | 4/4 |
+| `lookup-hit30-eqload` | string | 1k – 2.1M | +15% to +29% | 4/4 |
+| `lookup-hit30-eqload` | struct3x64 | 1k – 2.1M | +34% to +48% | 4/4 |
+| `lookup-hit95-eqload` | uint64 | 1k – 2.1M | +32% to +45% | 4/4 |
+| `lookup-hit95-eqload` | struct3x64 | 1k – 2.1M | +24% to +43% | 4/4 |
+| `sliding-window` | uint64 | 1k – 2.1M | +62% to +64% | 4/4 |
+| `sliding-window` | string | 1k – 2.1M | +48% to +53% | 4/4 |
+| `sliding-window` | int | 1k – 2.1M | +63% to +65% | 4/4 |
+| `churn-fresh` | uint64 | 1k – 2.1M | +61% to +64% | 4/4 |
+| `churn-fresh` | struct3x64 | 1k – 2.1M | +24% to +60% | 4/4 |
+| `mixed-index` | uint64 | 1k – 2.1M | +34% to +51% | 4/4 |
+| `mixed-index` | string | 1k – 2.1M | +14% to +34% | 4/4 |
+| `graph-visited` | uint64 | 1k – 262k | +32% to +47% | 3/3 |
+| `intersect` | uint64 | 1k – 2.1M | +50% to +67% | 4/4 |
+| `intersect` | string | 1k – 2.1M | +30% to +50% | 4/4 |
 | `iterate` | uint64 | 1k – 2.1M | +59% to +74% | 4/4 |
-| `iterate` | string | 1k – 2.1M | +48% to +68% | 4/4 |
+| `iterate` | string | 1k – 2.1M | +48% to +66% | 4/4 |
 | `iterate` | struct3x64 | 1k – 2.1M | +60% to +73% | 4/4 |
 
 Positive means Set3 is faster. A cell counts as resolved only when its interval excludes zero *and* the difference exceeds the machine's measured noise floor.
@@ -42,15 +45,19 @@ Positive means Set3 is faster. A cell counts as resolved only when its interval 
 | Fill history | key type | elements | Set3 | `map[T]struct{}` | ratio |
 | --- | --- | --- | --- | --- | --- |
 | `presized` | uint64 | 2.1M | 15.0 B/elem | 36.1 B/elem | **0.42×** |
+| `presized` | int | 2.1M | 15.0 B/elem | 36.1 B/elem | **0.42×** |
 | `presized` | string | 2.1M | 28.3 B/elem | 53.3 B/elem | **0.53×** |
 | `presized` | struct3x64 | 2.1M | 41.7 B/elem | 80.1 B/elem | **0.52×** |
 | `grown` | uint64 | 2.1M | 19.6 B/elem | 36.1 B/elem | **0.54×** |
+| `grown` | int | 2.1M | 19.6 B/elem | 36.1 B/elem | **0.54×** |
 | `grown` | string | 2.1M | 37.1 B/elem | 53.3 B/elem | **0.70×** |
 | `grown` | struct3x64 | 2.1M | 54.6 B/elem | 80.1 B/elem | **0.68×** |
 | `half-removed` | uint64 | 1M | 30.0 B/elem | 72.2 B/elem | **0.42×** |
+| `half-removed` | int | 1M | 30.0 B/elem | 72.2 B/elem | **0.42×** |
 | `half-removed` | string | 1M | 56.7 B/elem | 106.7 B/elem | **0.53×** |
 | `half-removed` | struct3x64 | 1M | 83.3 B/elem | 160.2 B/elem | **0.52×** |
 | `window-steady` | uint64 | 2.1M | 22.5 B/elem | 36.1 B/elem | **0.62×** |
+| `window-steady` | int | 2.1M | 22.5 B/elem | 36.1 B/elem | **0.62×** |
 | `window-steady` | string | 2.1M | 42.5 B/elem | 53.3 B/elem | **0.80×** |
 | `window-steady` | struct3x64 | 2.1M | 62.5 B/elem | 80.1 B/elem | **0.78×** |
 
@@ -79,4 +86,10 @@ Retained heap after a full collection, with the container reachable.
 ![cost-struct3x64](lab/results/setcompare/cost-struct3x64.svg)
 
 ![memory-struct3x64](lab/results/setcompare/memory-struct3x64.svg)
+
+![speedup-int](lab/results/setcompare/speedup-int.svg)
+
+![cost-int](lab/results/setcompare/cost-int.svg)
+
+![memory-int](lab/results/setcompare/memory-int.svg)
 

@@ -22,8 +22,10 @@ groups of eight, each group guarded by a single 64-bit control word that holds
 one 7-bit hash fragment per slot, so a whole group is probed with a couple of
 integer operations and no SIMD instructions.
 
-In the lab suite it is faster than map[T]struct{} in every workload that
-resolved, by a median of 38%, while holding 42% to 80% of the map's bytes.
+In the lab suite it is faster than the map[T]struct{} of Go 1.27 in every
+workload, by a median of 42%, while holding 42% to 83% of the map's bytes. The
+tighter map layout planned for Go 1.28 takes most of the memory lead away; the
+README has the figures.
 [Set3.RehashToCapacity] lets a caller trade one against the other explicitly.
 
 Start with [Empty], [EmptyWithCapacity], [From], or [FromArray]; every other

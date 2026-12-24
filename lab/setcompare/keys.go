@@ -23,11 +23,13 @@ import (
 	"github.com/TomTonic/Set3/hashing"
 )
 
-// The four key types the suite runs. They are not four flavours of the same
+// The key types the suite runs. They are not four flavours of the same
 // thing: each one takes a different route through the hashing package, and the
 // route is most of what separates Set3 from the native map on small keys.
 //
 //   - uint64      a dedicated 64-bit routine, one multiply-xor round
+//   - int         the same routine as uint64, and the same map code; it runs in
+//     three workloads only, to show that the type most sets hold behaves so
 //   - string      the length-dispatched wyhash string path
 //   - struct3x64  three uint64 fields, hashed as one raw byte block
 //   - structmixed a uint64 and a string, which no raw-block hasher can take,
@@ -37,6 +39,7 @@ import (
 // gives up its specialised hashing and has to win on table layout alone.
 const (
 	keyTypeUint64 = "uint64"
+	keyTypeInt    = "int"
 	keyTypeString = "string"
 	keyTypeStruct = "struct3x64"
 	keyTypeMixed  = "structmixed"
@@ -68,7 +71,7 @@ var regions = [8]string{"eu-central", "eu-west", "us-east", "us-west", "ap-south
 // producing an empty run.
 func knownKeyType(name string) bool {
 	switch name {
-	case keyTypeUint64, keyTypeString, keyTypeStruct, keyTypeMixed:
+	case keyTypeUint64, keyTypeInt, keyTypeString, keyTypeStruct, keyTypeMixed:
 		return true
 	}
 	return false
@@ -115,6 +118,9 @@ type keyMaker[T comparable] func(id uint64) T
 // mix so that consecutive ids do not land in consecutive buckets, which would
 // flatter both implementations equally but describe no real workload.
 func makeUint64Key(id uint64) uint64 { return mix(id) }
+
+// makeIntKey is makeUint64Key for int.
+func makeIntKey(id uint64) int { return int(mix(id)) } //nolint:gosec // all bits are kept
 
 // makeStringKey produces a 20-byte identifier of the shape a real system uses
 // for opaque ids: a short prefix and a fixed-width hex body.

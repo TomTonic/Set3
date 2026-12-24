@@ -30,11 +30,11 @@ import "unsafe"
 // is two dependent widening multiplies. An N-field struct cost 2N multiplies
 // that the processor could not overlap.
 //
-// wyBlock's shape consumes two words per multiply and, past six words, splits
-// the work across three independent lanes. Measured on six float64 fields,
+// wyBlock's shape consumes two words per multiply and, from three words on, runs
+// those multiplies side by side. Measured on six float64 fields,
 // hand-written against hand-written: 8.42 ns for the chain, 3.89 ns for this
 // (single process, x86). The generated closures, pooled over six processes on
-// an M1 Pro, put the same shape at 11.15 ns against 6.27 ns; see
+// an M1 Pro, put the same shape at 11.03 ns against 6.72 ns; see
 // TestRtcompare_WordPathVsChain.
 //
 // # Why the words, and not the bytes

@@ -42,8 +42,8 @@ func HashSinkValue() uint64 { return hashSink }
 // instead of assuming it.
 //
 // On an M1 Pro, Go 1.27.5, 20-byte keys, pooled over six processes, it put
-// Set3's routine at 4.11 ns against the runtime's 4.54 ns: 9.3% faster
-// [8.8%, 9.9%]. In that run the suite had no string cell losing to the native
+// Set3's routine at 3.14 ns against the runtime's 4.54 ns: 30.6% faster
+// [29.3%, 31.9%]. In that run the suite had no string cell losing to the native
 // map. When this was still a Go benchmark on an x86 machine, at a load factor
 // of 6.667, it put the two at 3.83 ns and 3.48 ns while Set3 lost several
 // string workloads; that the gap was far smaller than the losses at large

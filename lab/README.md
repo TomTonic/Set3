@@ -136,8 +136,8 @@ go run  -tags set3lab ./lab/cmd/setchart -in lab/results/setcompare
 
 The first command runs every cell in six child processes, one after another,
 with a fresh heap layout, a shuffled cell order and an alternating build order
-in each, and pools what they measured. That took five and a half hours on an
-M1 Pro — several times what one process would, and the price of numbers that
+in each, and pools what they measured. That took six hours and twenty minutes
+on an M1 Pro — several times what one process would, and the price of numbers that
 survive a fresh start. The description of each cell (occupancy, allocation,
 hash route) and the memory pass involve no timing and run once, in the parent,
 afterwards. It writes `runtime.csv`, `memory.csv`, `loadcurve.csv` and
@@ -145,6 +145,20 @@ afterwards. It writes `runtime.csv`, `memory.csv`, `loadcurve.csv` and
 second reads them and writes the SVGs plus `README-snippet.md`, which holds the
 markdown to paste. Drawing is instant, so a chart can be reworked without
 measuring again.
+
+`int` runs in three workloads only, to confirm that it behaves as `uint64`.
+
+The README's section on Go 1.28 comes from a second run against the map layout
+planned for that release, which Go 1.27 builds on request. It took two and a
+half hours:
+
+```sh
+GOEXPERIMENT=mapsplitgroup \
+SET3_CMP_OUT=../results/setcompare-mapsplitgroup SET3_CMP_TAG=mapsplitgroup \
+SET3_CMP_SKIP_CURVE=1 SET3_CMP_KEYS=uint64,string,struct3x64 \
+SET3_CMP_SCENARIOS=lookup-hit30,lookup-hit95,build-presized,build-growing,sliding-window,mixed-index,iterate \
+  go test -tags set3lab -run TestCompareSuite -v -count=1 -timeout 0 ./lab/setcompare
+```
 
 ### One setting to know about
 

@@ -142,6 +142,8 @@ func measureMemoryCell(shape, keyType string, size, repeats int) MemoryResult {
 	switch keyType {
 	case keyTypeUint64:
 		return memoryFor(shape, keyType, size, repeats, makeUint64Key)
+	case keyTypeInt:
+		return memoryFor(shape, keyType, size, repeats, makeIntKey)
 	case keyTypeString:
 		return memoryFor(shape, keyType, size, repeats, makeStringKey)
 	case keyTypeStruct:

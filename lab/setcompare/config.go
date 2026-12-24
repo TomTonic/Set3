@@ -76,7 +76,7 @@ type Config struct {
 	LoadCurveSizes []int
 
 	// KeyTypes selects which key types run. SET3_CMP_KEYS, comma separated,
-	// from uint64, string, struct3x64, structmixed.
+	// from uint64, int, string, struct3x64, structmixed.
 	KeyTypes []string
 
 	// Scenarios filters the workload list by name. Empty means all.
@@ -156,7 +156,7 @@ func LoadConfig(short bool) (Config, error) {
 		HardCap:        envDuration("SET3_CMP_HARDCAP", 300*time.Second),
 		Sizes:          []int{SizeL1, SizeL2, SizeL3, SizeRAM},
 		LoadCurveSizes: []int{SizeL2, SizeRAM},
-		KeyTypes:       []string{keyTypeUint64, keyTypeString, keyTypeStruct},
+		KeyTypes:       []string{keyTypeUint64, keyTypeInt, keyTypeString, keyTypeStruct},
 		Resamples:      envUint("SET3_CMP_RESAMPLES", 5_000),
 		Level:          envFloat("SET3_CMP_LEVEL", 0.95),
 		MemRepeats:     int(envUint("SET3_CMP_MEM_REPEATS", 7)), //nolint:gosec

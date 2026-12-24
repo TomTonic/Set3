@@ -24,7 +24,7 @@ import (
 
 // Load factor, and why the suite measures two operating points.
 //
-// Set3 fills to 6.67 of every 8 slots, about 83%. Go's map, measured rather
+// Set3 fills to 4.8 of every 8 slots, 60%. Go's map, measured rather
 // than assumed, runs near 47%. That is not two implementations disagreeing
 // about a detail — it is the same design decision traded in opposite
 // directions. A lower load factor buys shorter probe sequences and pays for
@@ -46,9 +46,10 @@ import (
 // control byte plus the key; it costs the native map one control byte plus a
 // padded key-and-element struct, and a struct{} element is not free because Go
 // pads a struct whose last field is zero-sized. For a uint64 key that is 9
-// bytes against 17. So even at an identical load factor Set3 holds about 53% of
-// the bytes — the memory advantage does not come only from the load factor, and
-// the -eqload rows are where you can see which part does.
+// bytes against 17, or 10 with the map layout planned for Go 1.28 (see
+// mapSplitGroup). So even at an identical load factor Set3 holds about 53% of
+// the bytes of today's map — the memory advantage does not come only from the
+// load factor, and the -eqload rows are where you can see which part does.
 
 // mapSlot mirrors the layout of one slot of a map[T]struct{}: the key followed
 // by the zero-sized element. Its size is what the runtime allocates per slot,
@@ -64,10 +65,23 @@ type mapSlot[T comparable] struct {
 	elem struct{} //nolint:unused
 }
 
-// bytesPerSlotNativeMap returns what one slot of a map[T]struct{} costs: the
-// padded slot plus its share of the group's control word, which is one byte
-// per slot in a group of eight.
+// mapSplitGroup mirrors one group of a map[T]struct{} in the layout Go has with
+// GOEXPERIMENT=mapsplitgroup, planned as the default of Go 1.28: the keys of a
+// group side by side and the elements behind them. The zero-sized array at the
+// end is padded once per group instead of once per slot.
+type mapSplitGroup[T comparable] struct {
+	ctrl  uint64      //nolint:unused
+	keys  [8]T        //nolint:unused
+	elems [8]struct{} //nolint:unused
+}
+
+// bytesPerSlotNativeMap returns what one slot of a map[T]struct{} costs in the
+// toolchain that built this program, with its share of the group's control
+// word, which is one byte per slot in a group of eight.
 func bytesPerSlotNativeMap[T comparable]() float64 {
+	if mapHasSplitGroups {
+		return float64(unsafe.Sizeof(mapSplitGroup[T]{})) / 8
+	}
 	return 1 + float64(unsafe.Sizeof(mapSlot[T]{}))
 }
 

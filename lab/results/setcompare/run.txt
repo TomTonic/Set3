@@ -1,9 +1,9 @@
 Set3 vs. map[T]struct{} — rtcompare suite
-generated: 2026-12-12T05:05:34+01:00
-elapsed:   5h35m11s
+generated: 2026-12-23T21:12:35+01:00
+elapsed:   6h19m37s
 go:        go1.27.5 darwin/arm64, 10 CPUs
-config:    sizes=[1000 16384 262144 2097152] curveSizes=[16384 2097152] keys=[uint64 string struct3x64] scenarios=[] budget=15s hardcap=5m0s resamples=5000 level=0.95 memRepeats=7 processes=6 parallel=1 tag=""
-rows:      119 runtime, 48 memory, 42 load-curve
+config:    sizes=[1000 16384 262144 2097152] curveSizes=[16384 2097152] keys=[uint64 int string struct3x64] scenarios=[] budget=15s hardcap=5m0s resamples=5000 level=0.95 memRepeats=7 processes=6 parallel=1 tag=""
+rows:      131 runtime, 64 memory, 42 load-curve
 
 Reading a runtime row
   delta_pct is positive when Set3 is faster. ci_low_pct/ci_high_pct bound it at

@@ -187,6 +187,7 @@ const (
 var (
 	allKeyTypes    = []string{keyTypeUint64, keyTypeString, keyTypeStruct, keyTypeMixed}
 	scalarKeyTypes = []string{keyTypeUint64, keyTypeString}
+	intKeyTypes    = []string{keyTypeUint64, keyTypeInt, keyTypeString}
 )
 
 // Workloads is the catalogue. Six of the ten are shaped after something a
@@ -204,7 +205,7 @@ var Workloads = []scenarioInfo{
 		name:     scBuildGrowing,
 		doc:      "The same load without a size hint, so the container grows and rehashes its way up. This is what the fill charts in the README measure.",
 		unit:     "ns/element",
-		keyTypes: scalarKeyTypes,
+		keyTypes: intKeyTypes,
 	},
 	{
 		name:     scDedupStream,
@@ -216,7 +217,7 @@ var Workloads = []scenarioInfo{
 		name:     scLookupHit30,
 		doc:      "Membership filter against a populated set, 30% of queries present — a blocklist or an allowlist check on the request path. Same hit rate as the README's search chart.",
 		unit:     "ns/lookup",
-		keyTypes: allKeyTypes,
+		keyTypes: []string{keyTypeUint64, keyTypeInt, keyTypeString, keyTypeStruct, keyTypeMixed},
 	},
 	{
 		name:     scLookupHit95,
@@ -241,7 +242,7 @@ var Workloads = []scenarioInfo{
 		name:     scSlidingWindow,
 		doc:      "A fixed-size dedup window: remove the oldest key, insert the newest, forever. The workload that fills a Swiss table with tombstones.",
 		unit:     "ns/(remove+insert)",
-		keyTypes: scalarKeyTypes,
+		keyTypes: intKeyTypes,
 	},
 	{
 		name: scChurnFresh,
@@ -315,6 +316,8 @@ func newWorkload(scenario, keyType string, size int) (*Workload, error) {
 	switch keyType {
 	case keyTypeUint64:
 		return buildWorkload(scenario, keyType, size, makeUint64Key, func(v uint64) uint64 { return v })
+	case keyTypeInt:
+		return buildWorkload(scenario, keyType, size, makeIntKey, func(v int) uint64 { return uint64(v) }) //nolint:gosec
 	case keyTypeString:
 		return buildWorkload(scenario, keyType, size, makeStringKey, func(v string) uint64 { return uint64(len(v)) + uint64(v[4]) })
 	case keyTypeStruct:

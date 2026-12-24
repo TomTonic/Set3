@@ -78,3 +78,29 @@ func TestLoadCurveTargetsAreActuallyReachable(t *testing.T) {
 		t.Logf("target %.3f -> achieved %.3f, capacity %d", target, got, capacity)
 	}
 }
+
+// TestNativeMapOccupancyIsPlausible makes sure the suite compares Set3 with the
+// map at the map's own occupancy, whichever of its two memory layouts the
+// toolchain gives it.
+//
+// The -eqload workloads and the load curve turn the bytes a map holds into a
+// number of slots with bytesPerSlotNativeMap.
+//
+// It weighs a map of each key type and requires an occupancy between 40 and 90
+// percent: a map presized for its elements is never emptier, and Go grows a
+// table at seven eighths.
+func TestNativeMapOccupancyIsPlausible(t *testing.T) {
+	const size = 7 << 14
+	check := func(name string, load float64) {
+		t.Logf("%s, split groups %v: occupancy %.3f", name, mapHasSplitGroups, load)
+		if load < 0.40 || load > 0.90 {
+			t.Errorf("%s: occupancy %.3f is not one Go's map can have here", name, load)
+		}
+	}
+	_, load := measureNativeMapSlots(buildKeys(makeUint64Key, memberDomain, size), size)
+	check("uint64", load)
+	_, load = measureNativeMapSlots(buildKeys(makeStringKey, memberDomain, size), size)
+	check("string", load)
+	_, load = measureNativeMapSlots(buildKeys(makeTenantKey, memberDomain, size), size)
+	check("struct3x64", load)
+}
