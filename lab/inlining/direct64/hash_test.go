@@ -1,0 +1,49 @@
+//go:build set3lab
+
+// Copyright 2024 TomTonic
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package direct64
+
+import (
+	"testing"
+	"unsafe"
+
+	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/rtcompare"
+)
+
+// TestDirect64HashIsTheProductionHash makes sure the inlining experiment
+// compares like with like: a uint64 set built from this package must spread
+// its elements exactly as the library does, or a speed difference could come
+// from a different hash rather than from how the hash is called.
+//
+// labHash writes hashing.HashI64WHdet out down to the multiplications so that
+// the compiler inlines it; this test holds the two bit-for-bit equal over
+// random values and seeds, including the extremes.
+func TestDirect64HashIsTheProductionHash(t *testing.T) {
+	rng := rtcompare.NewDPRNG(0xd1ec7_64)
+	values := []uint64{0, 1, ^uint64(0), 1 << 63}
+	for range 10_000 {
+		values = append(values, rng.Uint64())
+	}
+	for _, seed := range []uint64{0, 1, ^uint64(0), rng.Uint64(), rng.Uint64()} {
+		for _, v := range values {
+			want := hashing.HashI64WHdet(unsafe.Pointer(&v), seed) //nolint:gosec
+			if got := labHash(seed, nil, v); got != want {
+				t.Fatalf("labHash(%#x) under seed %#x = %#x, HashI64WHdet gives %#x", v, seed, got, want)
+			}
+		}
+	}
+}

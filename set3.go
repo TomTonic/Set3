@@ -12,20 +12,102 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/*
+Package set3 implements a set as a flat, open-addressed hash table.
+
+Unlike most set implementations in Go, Set3 does not wrap map[T]struct{}.
+It is a Go port of the "Fast, Efficient, Cache-friendly Hash Table" from
+Abseil, Google's C++ library, derived from SwissMap. Elements are stored in
+groups of eight, each group guarded by a single 64-bit control word that holds
+one 7-bit hash fragment per slot, so a whole group is probed with a couple of
+integer operations and no SIMD instructions.
+
+In the lab suite it is faster than the map[T]struct{} of Go 1.27 in every
+workload, by a median of 42%, while holding 42% to 83% of the map's bytes. The
+tighter map layout planned for Go 1.28 takes most of the memory lead away; the
+README has the figures.
+[Set3.RehashToCapacity] lets a caller trade one against the other explicitly.
+
+Start with [Empty], [EmptyWithCapacity], [From], or [FromArray]; every other
+operation is a method on [Set3]. The set operations that combine two sets
+([Set3.Unite], [Set3.Intersect], [Set3.Subtract]) return a new set and leave
+their operands untouched, while the Add and Remove methods modify the receiver
+in place.
+
+Hashing is provided by [github.com/TomTonic/Set3/hashing], which picks a hash
+function per element type when the set is created. A Set3 is not safe for
+concurrent modification.
+
+Floating-point elements follow set semantics rather than those of ==: every
+NaN is the same element, wherever it sits in the element — a bare float, a
+complex part, a struct field or an array element. Adding NaN twice leaves one,
+and Contains finds it. A map[float64]struct{} instead keeps a separate entry for
+every NaN ever added and can never find one. As with ==, -0.0 and +0.0 are the
+same element. Interface element types are the exception: their NaNs are hashed
+by hash/maphash, which hashes a NaN randomly, so they behave as in a map.
+*/
 package set3
 
 import (
 	"fmt"
 	"iter"
+	"math"
 	"math/bits"
+	"math/rand/v2"
+	"reflect"
 	"strings"
+	"unsafe"
 
-	"github.com/dolthub/maphash"
+	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/prime"
 )
 
+// The two numbers that decide how much memory a set spends per element, and
+// the rule that keeps a churning set from drifting away from them.
+//
+// set3maxAvgGroupLoad is the operating point: a group holds eight slots and the
+// table is allowed to fill 4.8 of them on average, so a set runs at up to 60%
+// occupancy against a native map's 47%. That is the whole of Set3's memory
+// advantage together with the unpadded slot, and it is also what makes its
+// probe sequences longer. RehashToCapacity moves the point per set; this is the
+// default it starts from.
+//
+// growthNumerator/growthDenominator is what keeps a set that removes as often
+// as it inserts from quietly leaving that operating point.
+//
+// resident counts every slot that is not empty, tombstones included. Remove can
+// clear a slot outright only when its group still has an empty slot to
+// terminate probes with, and in a full table it usually does not; it leaves a
+// tombstone instead. Add reuses a tombstone only when one happens to lie on the
+// probe path of the element being inserted. So a window whose element count
+// never changes still pushes resident up, and a table that grew on that
+// pressure has spent memory on nothing.
+//
+// Whether it drifts depends on where the keys come from, and the difference is
+// stark. Measured at 262 144 uint64 keys over twenty window turns, before any
+// of this existed: a window cycling a bounded ring of 2n keys held 16.62 bytes
+// per element, because a returning key finds the home group it had before and
+// lands on its own tombstone. A window over keys the set had never seen grew
+// its table 2.25x and settled at 36% occupancy with 43% of its non-empty slots
+// tombstones.
+//
+// The rule is one quarter, read from two ends. Remove reclaims the tombstones
+// whenever they reach a quarter of the limit — see removeLeftTooManyTombstones,
+// which is on the removal path because that is where tombstones are made, and
+// only in the branch that actually makes one. That bound is also what lets Add
+// grow without asking any questions: if tombstones can never exceed a quarter
+// of the limit, then resident reaching the limit means live elements are past
+// three quarters of it, and growing is the right answer rather than a guess.
+//
+// Reclaiming is compactInPlace, which rearranges the table it already has
+// instead of allocating a replacement. Abseil draws the same line at 25/32 and
+// reclaims the same way.
 const (
 	set3groupSize       = 8
-	set3maxAvgGroupLoad = 6.5
+	set3maxAvgGroupLoad = 4.8
+
+	growthNumerator   = 3
+	growthDenominator = 4
 
 	set3loBits uint64 = 0x0101010101010101
 	set3hiBits uint64 = 0x8080808080808080
@@ -34,35 +116,202 @@ const (
 	set3AllDeleted uint64 = 0xFEFEFEFEFEFEFEFE
 	set3Empty      uint64 = 0b0000_1000_0000
 	set3Deleted    uint64 = 0b0000_1111_1110
-	set3Sentinel   uint64 = 0b0000_1111_1111
+	// set3Sentinel   uint64 = 0b0000_1111_1111
 )
 
+// Returns a mask indicating which slots in the control word m match the
+// given h2 value. For each matching slot in m, the corresponding byte
+// in the result is 0x80; otherwise, it is 0x00.
 func set3ctlrMatchH2(m uint64, h uint64) uint64 {
 	return set3hasZeroByte(m ^ (set3loBits * h))
 }
 
+// Returns a mask indicating which slots in the control word m are empty.
+// For each empty slot in m, the corresponding byte in the result is 0x80;
+// otherwise, it is 0x00.
 func set3ctlrMatchEmpty(m uint64) uint64 {
 	return set3hasZeroByte(m ^ set3hiBits)
 }
 
-func set3nextMatch(b *uint64) int {
-	s := bits.TrailingZeros64(*b)
-	*b &= ^(1 << s) // clear bit |s|
-	return s >> 3   // div by 8
+// Returns a mask indicating which slots in the control word m are deleted.
+// For each deleted slot in m, the corresponding byte in the result is 0x80;
+// otherwise, it is 0x00.
+func set3ctlrMatchDeleted(m uint64) uint64 {
+	return set3hasZeroByte(m ^ (set3loBits * set3Deleted))
 }
 
+// Returns the byte number of the next set bit in b (starting from LSB).
+// Designed to be used with the result of set3ctlrMatchH2 or set3ctlrMatchEmpty:
+// each byte in b is either 0x00 or 0x80; thus, after matching Empty or the
+// H2 value at all positions at once, this function can be used to iterate
+// over all matching positions.
+// Clears that bit in b before returning, so that repeated calls return
+// the next matching position. If no (more) bit is set in b, then this function
+// returns 0.
+func set3nextMatch(b *uint64) int {
+	s := bits.TrailingZeros64(*b) // returns the number of consecutive zero bits starting from the least-significant bit (LSB), e.g., for b=0b0010_1000, it returns 3
+	*b &= ^(1 << s)               // clear bit |s|, i.e., the first bit that was set starting from the LSB
+	return s >> 3                 // div by 8
+}
+
+// Returns a mask indicating which bytes in x are zero.
+// For each byte in x that is zero, the corresponding byte in the result
+// is 0x80; otherwise, it is 0x00.
 func set3hasZeroByte(x uint64) uint64 {
 	return ((x - set3loBits) & ^(x)) & set3hiBits
 }
 
 // Set3 is a hash set of type K.
 type Set3[T comparable] struct {
-	hashFunction maphash.Hasher[T]
+	// seed and hash are the element hash: hash(&element, seed). Every operation
+	// hashes through them, or inline when wordKey or floatKey is set, or
+	// through hashing.HashLongString for long strings, with the same few lines
+	// written out; see hashWord for why they are not a method.
+	seed uint64
+	hash hashing.HashFunction
+	// nanEqual completes == for element types holding floats, so that a set
+	// treats every NaN as one value, as its hash already does. It is nil for
+	// every other type, and used only for elements holding a NaN; see holdsNaN.
+	nanEqual     hashing.EqualFunction
+	groupCtrl    []uint64
+	groupSlot    [][set3groupSize]T
 	resident     uint32
 	dead         uint32
 	elementLimit uint32
-	groupCtrl    []uint64
-	groupSlot    [][set3groupSize]T
+	// wordKey selects hashWord or hashHalfWord, by the size of T, over hash;
+	// see hashesAsWord.
+	wordKey bool
+	// floatKey does the same for floats, whose bits need folding first; see
+	// hashesAsFloat. Never set together with wordKey.
+	floatKey bool
+	// stringKey sends long strings to hashing.HashLongString instead of hash;
+	// see isLongString. Set for string and types defined on it.
+	stringKey bool
+}
+
+// hashesAsWord reports whether T's elements are hashed inline by their bits, by
+// hashWord and hashHalfWord: the 64-bit and 32-bit integers, pointers and
+// channels, and types defined on them. Addresses are close together and multiples
+// of eight or more, but hashWord spreads them like random numbers;
+// TestAddressesSpreadLikeRandom in lab/hashquality shows it.
+//
+// Size alone cannot tell, because a float64 is as wide as a uint64 but has to
+// hash -0.0 like +0.0 and every NaN alike.
+func hashesAsWord[T comparable]() bool {
+	switch reflect.TypeFor[T]().Kind() {
+	case reflect.Uint64, reflect.Int64, reflect.Uint32, reflect.Int32, reflect.Uint, reflect.Int,
+		reflect.Uintptr, reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
+		return true // from reflect.Uint on, the platform decides between the two
+	default:
+		return false
+	}
+}
+
+// hashesAsFloat reports whether T's elements are hashed inline after foldFloat64
+// or inside hashFloat32: float64, float32 and types defined on them. A struct
+// or array around a float is not among them and keeps its generated hash.
+func hashesAsFloat[T comparable]() bool {
+	switch reflect.TypeFor[T]().Kind() {
+	case reflect.Float64, reflect.Float32:
+		return true
+	default:
+		return false
+	}
+}
+
+// maxShortString is the length up to which a string is hashed by
+// hashing.HashString. In TestRtcompare_LongStrings (lab/inlining) it was as fast
+// as hash/maphash at 128 bytes, faster at 100 and slower at 192.
+const maxShortString = 128
+
+// isLongString reports whether the string at p goes to hashing.HashLongString.
+//
+// The set asks and not HashString, because a function that may call another
+// sets up a stack frame at its start for every string it gets, long or short.
+// That cost short strings 3 to 6 % of a lookup in TestRtcompare_StringFork. The
+// set's operations have a frame anyway.
+func isLongString(p unsafe.Pointer) bool { return len(*(*string)(p)) > maxShortString }
+
+// hashWord is hashing.WH64Det, repeated here so that it is inlined into Set3's
+// operations, which leaves a 64-bit integer element in its register and the
+// operation without a call.
+//
+// The repetition is needed because generic code is compiled in the program that
+// uses it, and Go 1.27 inlines the functions it calls only from packages that
+// program imports itself: set3, but not hashing. The same holds for noescape.
+// Reaching the hash through hashing.RuntimeHasher.Hash cost three nested calls
+// there, though not in the tests of this module, which import hashing.
+//
+// The choice between hashWord and the function value is written out wherever an
+// element is hashed. As a method it exceeds the inlining budget and becomes a
+// call again. The unsafe.Sizeof in its conditions is a constant, so the compiler
+// keeps only the branch for the size at hand, and none for any other size.
+//
+// Every way takes the address of key, a copy, and never of the element: the
+// compiler keeps a variable in memory for the whole function once its address
+// is taken anywhere, even in a branch it drops. Assigning key back after the
+// call serves the way without one. A call loses all registers, and without the
+// assignment all ways would read the element from the stack from there on.
+//
+// TestHashWordIsTheLibraryHash holds it equal to hashing.WH64Det.
+func hashWord(val, seed uint64) uint64 {
+	hi, lo := bits.Mul64(val^hashing.P1, bits.RotateLeft64(val, 32)^seed)
+	hi, lo = bits.Mul64(hashing.M5^8, hi^lo)
+	return hi ^ lo
+}
+
+// hashHalfWord is hashing.WH32DetGR, repeated here for the 32-bit integers for
+// the reason given on hashWord. TestHashHalfWordIsTheLibraryHash holds the two
+// equal.
+func hashHalfWord(val uint32, seed uint64) uint64 {
+	a := hashing.GoldenRatio32 * uint64(val)
+	hi, lo := bits.Mul64(a^hashing.P1, a^seed)
+	hi, lo = bits.Mul64(hashing.M5^4, hi^lo)
+	return hi ^ lo
+}
+
+// foldFloat64 gives float64 bit patterns that a set must not tell apart one
+// common pattern: -0.0 becomes +0.0, and every NaN the same NaN. hashWord of the
+// result is hashing.HashF64WHdet.
+//
+// It repeats the test package hashing uses for floats inside structs; see
+// canonF64FromBits there for why it looks at the bits and how one comparison
+// finds every NaN. TestFloatHashesAreTheLibraryHashes holds the results equal.
+func foldFloat64(u uint64) uint64 {
+	a := u << 1 // without the sign
+	if a == 0 {
+		return 0
+	}
+	if a > 0xffe0000000000000 { // +Inf << 1
+		return 0x7ff8000000000000
+	}
+	return u
+}
+
+// hashFloat32 is hashing.HashF32SM on the bits of the element: the folding of
+// foldFloat64 for 32 bits, the result doubled up and mixed by splitmix64.
+func hashFloat32(u uint32, seed uint64) uint64 {
+	a := u << 1
+	if a == 0 {
+		u = 0
+	} else if a > 0xff000000 { // +Inf << 1
+		u = 0x7fc00000
+	}
+	x := (seed ^ 0x0000000100000001*uint64(u)) + 0x9E3779B97F4A7C15
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EB
+	return x ^ (x >> 31)
+}
+
+// noescape is hashing.Noescape, repeated here, directives included, so that it
+// is inlined; see hashWord. The contract is the original's: what is called with
+// the result must not retain it, which hashing.HashFunction demands.
+//
+//go:nosplit
+//go:nocheckptr
+func noescape(p unsafe.Pointer) unsafe.Pointer {
+	x := uintptr(p)
+	return unsafe.Pointer(x ^ 0) //nolint:govet,gosec,staticcheck // the pointer laundering is the whole point
 }
 
 /*
@@ -86,7 +335,7 @@ func (thisSet *Set3[T]) String() string {
 	total := thisSet.Size()
 	cnt := uint32(0)
 	for e := range thisSet.MutableRange() {
-		builder.WriteString(fmt.Sprintf("%v", e))
+		fmt.Fprintf(&builder, "%v", e)
 		if cnt < total-1 {
 			builder.WriteString(",")
 		}
@@ -122,22 +371,51 @@ Example:
 */
 func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] {
 	reqNrOfGroups := calcReqNrOfGroups(initialCapacity)
+	nrOfGroups := groupCountFor(reqNrOfGroups)
+	seed := randomSeed()
 	result := &Set3[T]{
-		hashFunction: maphash.NewHasher[T](),
-		elementLimit: uint32(float64(reqNrOfGroups) * set3maxAvgGroupLoad),
-		groupCtrl:    make([]uint64, reqNrOfGroups),
-		groupSlot:    make([][set3groupSize]T, reqNrOfGroups),
+		seed:         seed,
+		hash:         hashing.MakeRuntimeHasher[T](seed).Func(),
+		wordKey:      hashesAsWord[T](),
+		floatKey:     hashesAsFloat[T](),
+		stringKey:    reflect.TypeFor[T]().Kind() == reflect.String,
+		nanEqual:     hashing.MakeNaNEqual[T](),
+		groupCtrl:    make([]uint64, nrOfGroups),
+		groupSlot:    make([][set3groupSize]T, nrOfGroups),
+		elementLimit: uint32(float64(nrOfGroups) * set3maxAvgGroupLoad),
 	}
-	for i := range reqNrOfGroups {
+	for i := range nrOfGroups {
 		result.groupCtrl[i] = set3AllEmpty
 	}
 	return result
 }
 
+// randomSeed returns a random, non-zero hash seed.
+//
+// Only the lowest bit is forced; all other 63 bits keep the full entropy of
+// rand.Uint64. A seed of zero is avoided because hashing.SeedToMaphashSeed
+// treats it as "uninitialized" and substitutes a fixed constant, which would
+// make the seed non-random for the maphash fallback path.
+func randomSeed() uint64 {
+	// gosec: this seeds hashing, not cryptography; a CSPRNG would only cost time.
+	return rand.Uint64() | 1 //nolint:gosec
+}
+
+// groupCountFor returns the number of groups to allocate for reqNrOfGroups:
+// the next prime at or above it. A prime group count is what makes the
+// modulo-free index reduction in getGroupIndex spread the high hash bits.
+//
+// gosec: the result always fits in a uint32. reqNrOfGroups is derived from a
+// uint32 capacity divided by set3maxAvgGroupLoad, so it never exceeds ~6.6e8,
+// and the next prime above that is far below 2^32.
+func groupCountFor(reqNrOfGroups uint32) uint32 {
+	return uint32(prime.Next(uint64(reqNrOfGroups))) //nolint:gosec
+}
+
 func calcReqNrOfGroups(reqCapa uint32) uint32 {
 	reqNrOfGroups := uint32((float64(reqCapa) + set3maxAvgGroupLoad - 1) / set3maxAvgGroupLoad)
-	if reqNrOfGroups == 0 {
-		reqNrOfGroups = 1
+	if reqNrOfGroups <= 1 {
+		return 1
 	}
 	return reqNrOfGroups
 }
@@ -183,7 +461,24 @@ func FromArray[T comparable](data []T) *Set3[T] {
 	if data == nil {
 		return Empty[T]()
 	}
-	result := EmptyWithCapacity[T](uint32(len(data) * 7 / 5)) //nolint:gosec
+	// Half again as much room as the data needs.
+	//
+	// FromArray is a convenience for starting a set from something you already
+	// have and then working with it, and working with a set means inserting
+	// into it — removal is the rarer call in practice. So this deliberately does
+	// not match EmptyWithCapacity's contract, which is "this is the size I mean"
+	// and leaves the table at the default occupancy. Here the caller has said
+	// nothing about a size, so the sensible default is room to grow by half
+	// before anything has to be rehashed.
+	//
+	// Computed in uint64 and clamped, because len(data)*3/2 on a very large
+	// slice would otherwise wrap the uint32 the constructor takes and ask for a
+	// tiny table.
+	capacity := uint64(len(data)) * 3 / 2 //nolint:gosec
+	if capacity > math.MaxUint32 {
+		capacity = math.MaxUint32
+	}
+	result := EmptyWithCapacity[T](uint32(capacity)) //nolint:gosec
 	for _, e := range data {
 		result.Add(e)
 	}
@@ -205,12 +500,17 @@ Example:
 */
 func (thisSet *Set3[T]) Clone() *Set3[T] {
 	result := &Set3[T]{
-		hashFunction: thisSet.hashFunction,
+		seed:         thisSet.seed,
+		hash:         thisSet.hash,
+		wordKey:      thisSet.wordKey,
+		floatKey:     thisSet.floatKey,
+		stringKey:    thisSet.stringKey,
+		nanEqual:     thisSet.nanEqual,
+		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
+		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),
 		elementLimit: thisSet.elementLimit,
 		resident:     thisSet.resident,
 		dead:         thisSet.dead,
-		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
-		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),
 	}
 	copy(result.groupCtrl, thisSet.groupCtrl)
 	copy(result.groupSlot, thisSet.groupSlot)
@@ -230,17 +530,43 @@ Example:
 	b2 := set.Contains(4) // b2 will be false
 */
 func (thisSet *Set3[T]) Contains(element T) bool {
-	hash := thisSet.hashFunction.Hash(element)
+	var hash uint64
+	switch key := element; {
+	case unsafe.Sizeof(key) == 8 && thisSet.wordKey:
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 8 && thisSet.floatKey:
+		hash = hashWord(foldFloat64(*(*uint64)(unsafe.Pointer(&key))), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 4 && thisSet.wordKey:
+		hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 4 && thisSet.floatKey:
+		hash = hashFloat32(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == unsafe.Sizeof("") && thisSet.stringKey && isLongString(unsafe.Pointer(&key)): //nolint:gosec
+		hash = hashing.HashLongString(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
+	default:
+		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
+	}
+	if thisSet.nanEqual != nil && holdsNaN(element) {
+		_, _, found := thisSet.findNaN(element, hash)
+		return found
+	}
 	H2 := (hash & 0x0000_0000_0000_007f)
-	groupCount := uint64(len(thisSet.groupCtrl))
+	groupCtrl := thisSet.groupCtrl
+	groupSlot := thisSet.groupSlot
+	groupCount := uint64(len(groupCtrl))
+	_ = groupSlot[groupCount-1] // bounds-check elimination hint
 	currentGroupIndex := getGroupIndex(hash, groupCount)
 	for {
-		ctrl := thisSet.groupCtrl[currentGroupIndex]
+		ctrl := groupCtrl[currentGroupIndex]
 		H2matches := set3ctlrMatchH2(ctrl, H2)
 		if H2matches != 0 {
-			slot := &(thisSet.groupSlot[currentGroupIndex])
+			slot := &(groupSlot[currentGroupIndex])
 			for H2matches != 0 {
-				s := set3nextMatch(&H2matches)
+				// set s to the next match, i.e. the index of the next matching slot (starting from the LSB)
+				s := bits.TrailingZeros64(H2matches) >> 3 // returns the number of consecutive zero bits starting from the least-significant bit (LSB), e.g., for b=0b0010_1000, it returns 3
+				// clear the according bit in H2matches
+				H2matches &= H2matches - 1
 				if element == slot[s] {
 					return true
 				}
@@ -248,16 +574,64 @@ func (thisSet *Set3[T]) Contains(element T) bool {
 		}
 		// |key| is not in group |g|,
 		// stop probing if we see an empty slot
-		emptyMatches := set3ctlrMatchEmpty(ctrl)
-		if emptyMatches != 0 {
+		// Fast-path: only groups with at least one high bit can contain
+		// Empty/Deleted control bytes. Fully occupied groups can skip
+		// the Empty check entirely.
+		if ctrl&set3hiBits != 0 && set3ctlrMatchEmpty(ctrl) != 0 {
 			// there is an empty slot - the element, if it had been added, hat either
 			// been found until now or it had been added in the next empty spot -
 			// well, this is the next empty spot...
 			return false
 		}
 		currentGroupIndex++ // carousel through all groups
-		if currentGroupIndex >= groupCount {
+		if currentGroupIndex == groupCount {
 			currentGroupIndex = 0
+		}
+	}
+}
+
+// holdsNaN reports whether x contains a NaN anywhere — as a bare float, a
+// complex part, a struct field or an array element. Every other component of
+// a comparable value equals itself, so x != x is true exactly then.
+//
+// It decides which probe an operation takes. A set's equality differs from ==
+// only for elements holding a NaN, so every other element is looked up by the
+// plain probe loops, unchanged, and only a NaN takes findNaN. Keeping the NaN
+// handling out of those loops is deliberate: an equality call inside them,
+// even one that never runs, made the compiler spill the loop's registers on
+// every H2 match, and rtcompare measured Contains 2.4% slower for uint64 and
+// 6.8% slower for float64 that way.
+func holdsNaN[T comparable](x T) bool {
+	return x != x //nolint:gocritic // the self-comparison is the NaN test
+}
+
+// findNaN is the probe for an element that holds a NaN, which == cannot find.
+// It walks the same probe sequence as Contains and compares with nanEqual, so
+// that every NaN is one element, as the hash already treats it. Callers only
+// reach it when nanEqual is non-nil and holdsNaN(element) is true.
+//
+// Returns the group and slot of the stored element, and whether there is one.
+func (thisSet *Set3[T]) findNaN(element T, hash uint64) (group uint64, slot int, found bool) {
+	H2 := hash & 0x0000_0000_0000_007f
+	groupCtrl := thisSet.groupCtrl
+	groupSlot := thisSet.groupSlot
+	groupCount := uint64(len(groupCtrl))
+	p := hashing.Noescape(unsafe.Pointer(&element)) //nolint:gosec
+	g := getGroupIndex(hash, groupCount)
+	for {
+		ctrl := groupCtrl[g]
+		for m := set3ctlrMatchH2(ctrl, H2); m != 0; m &= m - 1 {
+			s := bits.TrailingZeros64(m) >> 3
+			if thisSet.nanEqual(p, unsafe.Pointer(&groupSlot[g][s])) { //nolint:gosec
+				return g, s, true
+			}
+		}
+		if set3ctlrMatchEmpty(ctrl) != 0 {
+			return 0, 0, false
+		}
+		g++
+		if g == groupCount {
+			g = 0
 		}
 	}
 }
@@ -277,17 +651,24 @@ func getGroupIndex(hash, groupCount uint64) uint64 {
 	// return (H1 * groupCount) >> 32
 
 	// no. 3b: same as no. 3
-	a := hash >> 32
-	b := hash >> 7
-	c := a ^ b
-	d := c & 0x0000_0000_ffff_ffff
-	e := d * groupCount
-	f := e >> 32
-	return f
+
+	// a := hash >> 32
+	// b := hash >> 7
+	// c := a ^ b
+	// d := c & 0x0000_0000_ffff_ffff
+	// e := d * groupCount
+	// f := e >> 32
+	// return f
+
+	// in contradiction to the original abseil implementation, we do not mask the lower 7 bits away,
+	// to use all entropy from the hash value
+	hi, _ := bits.Mul64(hash, groupCount)
+	// we only need the high 64 bits, which is equivalent to (hash * groupCount) >> 64
+	return hi
 }
 
 /*
-Returns true if thisSet contains all elements from thatSet.
+ContainsAll returns true if thisSet contains all elements from thatSet.
 
 If thatSet is empty, ContainsAll returns true. If thatSet is nil, ContainsAll returns true.
 
@@ -320,7 +701,7 @@ func (thisSet *Set3[T]) ContainsAll(thatSet *Set3[T]) bool {
 }
 
 /*
-Returns true if thisSet contains all of the given argument values.
+ContainsAllOf returns true if thisSet contains all of the given argument values.
 
 If the number of arguments is zero, ContainsAllOf returns true.
 
@@ -346,7 +727,7 @@ func (thisSet *Set3[T]) ContainsAllOf(args ...T) bool {
 }
 
 /*
-Returns true if thisSet contains all elements from the given data array.
+ContainsAllFromArray returns true if thisSet contains all elements from the given data array.
 
 If the length of data is zero, ContainsAllFromArray returns true. If data is nil, ContainsAllFromArray returns true.
 
@@ -372,7 +753,7 @@ func (thisSet *Set3[T]) ContainsAllFromArray(data []T) bool {
 }
 
 /*
-Returns true if thisSet and thatSet have the same size and contain the same elements.
+Equals returns true if thisSet and thatSet have the same size and contain the same elements.
 
 If thatSet is nil, Equals returns true if and only if thisSet is empty.
 
@@ -405,7 +786,7 @@ func (thisSet *Set3[T]) Equals(thatSet *Set3[T]) bool {
 }
 
 /*
-Iterates over all elements in thisSet.
+MutableRange iterates over all elements in thisSet.
 
 Caution: If thisSet is changed during the iteration, the result is unpredictable. So if you want to add or remove elements to or from thisSet during the itration, choose [ImmutableRange].
 
@@ -420,11 +801,12 @@ func (thisSet *Set3[T]) MutableRange() iter.Seq[T] {
 		for i, ctrl := range thisSet.groupCtrl {
 			if ctrl&set3hiBits != set3hiBits { // not all empty or deleted
 				slot := &(thisSet.groupSlot[i])
-				for i := 0; i < set3groupSize; i++ {
-					if isAnElementAt(ctrl, i) {
-						if !yield(slot[i]) {
-							return
-						}
+				elemMask := ^ctrl & set3hiBits
+				for elemMask != 0 {
+					s := bits.TrailingZeros64(elemMask) >> 3
+					elemMask &= elemMask - 1
+					if !yield(slot[s]) {
+						return
 					}
 				}
 			}
@@ -433,7 +815,7 @@ func (thisSet *Set3[T]) MutableRange() iter.Seq[T] {
 }
 
 /*
-Iterates over all elements in thisSet.
+ImmutableRange iterates over all elements in thisSet.
 
 Makes an internal copy of the stored elements first, so you can add or remove elements to or from thisSet during the itration, for example. To avoid this extra copy, e.g., for performance reasons, choose [MutableRange].
 
@@ -444,19 +826,20 @@ Example:
 	}
 */
 func (thisSet *Set3[T]) ImmutableRange() iter.Seq[T] {
+	localCtrl := make([]uint64, len(thisSet.groupCtrl))
+	localSlot := make([][set3groupSize]T, len(thisSet.groupSlot))
+	copy(localCtrl, thisSet.groupCtrl)
+	copy(localSlot, thisSet.groupSlot)
 	return func(yield func(T) bool) {
-		localCtrl := make([]uint64, len(thisSet.groupCtrl))
-		localSlot := make([][set3groupSize]T, len(thisSet.groupSlot))
-		copy(localCtrl, thisSet.groupCtrl)
-		copy(localSlot, thisSet.groupSlot)
 		for i, ctrl := range localCtrl {
 			if ctrl&set3hiBits != set3hiBits { // not all empty or deleted
 				slot := &(localSlot[i])
-				for i := 0; i < set3groupSize; i++ {
-					if isAnElementAt(ctrl, i) {
-						if !yield(slot[i]) {
-							return
-						}
+				elemMask := ^ctrl & set3hiBits
+				for elemMask != 0 {
+					s := bits.TrailingZeros64(elemMask) >> 3
+					elemMask &= elemMask - 1
+					if !yield(slot[s]) {
+						return
 					}
 				}
 			}
@@ -484,8 +867,25 @@ func (thisSet *Set3[T]) ToArray() []T {
 	return result
 }
 
+// grow moves the table to the next size up.
+//
+// It is the only thing the insert path has to decide, and it can be
+// unconditional because Remove holds the number of tombstones below a quarter
+// of the limit. resident is live elements plus tombstones, so once tombstones
+// are bounded, resident reaching the limit means the elements really are there
+// and the table really is out of room. See the note on the constants at the top
+// of this file, and removeLeftTooManyTombstones.
+//
+// It is not part of Add's body. Add carries the probe loop and is far past the
+// inliner's budget either way, but keeping this out of it still measurably
+// shrinks it: 454 against 522 with the call written inline.
+func (thisSet *Set3[T]) grow() {
+	nextGroupCount := calcNextGroupCount(uint32(len(thisSet.groupCtrl))) //nolint:gosec
+	thisSet.rehashToNumGroups(nextGroupCount)
+}
+
 /*
-Inserts the element into thisSet if it is not yet in thisSet.
+Add inserts the element into thisSet if it is not yet in thisSet.
 
 Example:
 
@@ -494,23 +894,64 @@ Example:
 */
 func (thisSet *Set3[T]) Add(element T) {
 	if thisSet.resident >= thisSet.elementLimit {
-		thisSet.rehashToNumGroups(thisSet.calcNextGroupCount())
+		thisSet.grow()
 	}
-	hash := thisSet.hashFunction.Hash(element)
+	var hash uint64
+	switch key := element; {
+	case unsafe.Sizeof(key) == 8 && thisSet.wordKey:
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 8 && thisSet.floatKey:
+		hash = hashWord(foldFloat64(*(*uint64)(unsafe.Pointer(&key))), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 4 && thisSet.wordKey:
+		hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 4 && thisSet.floatKey:
+		hash = hashFloat32(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == unsafe.Sizeof("") && thisSet.stringKey && isLongString(unsafe.Pointer(&key)): //nolint:gosec
+		hash = hashing.HashLongString(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
+	default:
+		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
+	}
+	if thisSet.nanEqual != nil && holdsNaN(element) {
+		if _, _, found := thisSet.findNaN(element, hash); found {
+			return
+		}
+		// Absent: the loop below cannot match an element holding a NaN, so it
+		// does exactly what it does for any absent element and inserts it.
+	}
 	H2 := (hash & 0x0000_0000_0000_007f)
-	groupCount := uint64(len(thisSet.groupCtrl))
+	groupCtrl := thisSet.groupCtrl
+	groupSlot := thisSet.groupSlot
+	groupCount := uint64(len(groupCtrl))
+	_ = groupSlot[groupCount-1] // bounds-check elimination hint
 	currentGroupIndex := getGroupIndex(hash, groupCount)
+	firstDeletedGroup := uint64(0)
+	firstDeletedSlot := 0
+	hasFirstDeleted := false
 	for {
-		ctrl := thisSet.groupCtrl[currentGroupIndex]
+		ctrl := groupCtrl[currentGroupIndex]
 		H2matches := set3ctlrMatchH2(ctrl, H2)
 		if H2matches != 0 {
-			slot := &(thisSet.groupSlot[currentGroupIndex])
+			slot := &(groupSlot[currentGroupIndex])
 			for H2matches != 0 {
-				s := set3nextMatch(&H2matches)
+				// set s to the next match, i.e. the index of the next matching slot (starting from the LSB)
+				s := bits.TrailingZeros64(H2matches) >> 3 // returns the number of consecutive zero bits starting from the least-significant bit (LSB), e.g., for b=0b0010_1000, it returns 3
+				// clear the according bit in H2matches
+				H2matches &= H2matches - 1
 				if element == slot[s] {
-					// found - already in Set3, just return
+					// found - element already in thisSet, just return
 					return
 				}
+			}
+		}
+
+		if !hasFirstDeleted {
+			deletedMatches := set3ctlrMatchDeleted(ctrl)
+			if deletedMatches != 0 {
+				hasFirstDeleted = true
+				firstDeletedGroup = currentGroupIndex
+				firstDeletedSlot = bits.TrailingZeros64(deletedMatches) >> 3
 			}
 		}
 
@@ -519,23 +960,31 @@ func (thisSet *Set3[T]) Add(element T) {
 		emptyMatches := set3ctlrMatchEmpty(ctrl)
 
 		if emptyMatches != 0 {
-			// empty spot -> element can't be in Set3 (see Contains) -> insert
-			s := set3nextMatch(&emptyMatches)
-			thisSet.groupCtrl[currentGroupIndex] = setCTRLat(ctrl, H2, s)
-			thisSet.groupSlot[currentGroupIndex][s] = element
+			// empty spot -> element can't be in thisSet (see Contains) -> insert
+			if hasFirstDeleted {
+				ctrlDeleted := groupCtrl[firstDeletedGroup]
+				groupCtrl[firstDeletedGroup] = setCTRLat(ctrlDeleted, H2, firstDeletedSlot)
+				groupSlot[firstDeletedGroup][firstDeletedSlot] = element
+				thisSet.dead--
+				return
+			}
+
+			// set s to the next match, i.e. the index of the next matching slot (starting from the LSB)
+			s := bits.TrailingZeros64(emptyMatches) >> 3 // returns the number of consecutive zero bits starting from the least-significant bit (LSB), e.g., for b=0b0010_1000, it returns 3
+			groupCtrl[currentGroupIndex] = setCTRLat(ctrl, H2, s)
+			groupSlot[currentGroupIndex][s] = element
 			thisSet.resident++
 			return
-
 		}
 		currentGroupIndex++ // carousel through all groups
-		if currentGroupIndex >= groupCount {
+		if currentGroupIndex == groupCount {
 			currentGroupIndex = 0
 		}
 	}
 }
 
 /*
-Inserts all elements from thatSet that are not yet in thisSet into thisSet.
+AddAll inserts all elements from thatSet that are not yet in thisSet into thisSet.
 
 If thatSet is nil, nothing is added to thisSet.
 
@@ -559,7 +1008,7 @@ func (thisSet *Set3[T]) AddAll(thatSet *Set3[T]) {
 }
 
 /*
-Inserts all parameter values that are not yet in thisSet into thisSet.
+AddAllOf inserts all parameter values that are not yet in thisSet into thisSet.
 
 If the number of parameters is zero, nothing is added to thisSet.
 
@@ -580,7 +1029,7 @@ func (thisSet *Set3[T]) AddAllOf(args ...T) {
 }
 
 /*
-Inserts all elements from the given data array that are not yet in thisSet into thisSet.
+AddAllFromArray inserts all elements from the given data array that are not yet in thisSet into thisSet.
 
 If data is nil, nothing is added to thisSet.
 
@@ -601,7 +1050,7 @@ func (thisSet *Set3[T]) AddAllFromArray(data []T) {
 }
 
 /*
-Creates a new Set3 as a mathematical union of the elements from thisSet and thatSet.
+Unite creates a new Set3 as a mathematical union of the elements from thisSet and thatSet.
 
 If thatSet is nil, Unite returns a clone of thisSet.
 
@@ -631,6 +1080,7 @@ func (thisSet *Set3[T]) Unite(thatSet *Set3[T]) *Set3[T] {
 	return result
 }
 
+// Sets the byte at position pos in ctrl to val and returns the new ctrl value.
 func setCTRLat(ctrl, val uint64, pos int) uint64 {
 	shift := pos << 3                // *8
 	ctrl &= ^(uint64(0xFF) << shift) // clear byte
@@ -638,16 +1088,8 @@ func setCTRLat(ctrl, val uint64, pos int) uint64 {
 	return ctrl
 }
 
-func isAnElementAt(ctrl uint64, pos int) bool {
-	shift := pos << 3               // *8
-	ctrl &= (uint64(0x80) << shift) // clear all other bits
-	// if a bit is set, the according byte represented either set3Empty or set3Deleted
-	// -> if ctlr is 0 now, the according position stores a value
-	return ctrl == 0
-}
-
 /*
-Removes the given element from thisSet if it is in thisSet, returns whether or not the element was in thisSet.
+Remove removes the given element from thisSet if it is in thisSet, returns whether or not the element was in thisSet.
 
 Example:
 
@@ -658,35 +1100,69 @@ Example:
 	set.Remove(0)	// set will still be empty
 */
 func (thisSet *Set3[T]) Remove(element T) bool {
-	hash := thisSet.hashFunction.Hash(element)
+	var hash uint64
+	switch key := element; {
+	case unsafe.Sizeof(key) == 8 && thisSet.wordKey:
+		hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 8 && thisSet.floatKey:
+		hash = hashWord(foldFloat64(*(*uint64)(unsafe.Pointer(&key))), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 4 && thisSet.wordKey:
+		hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == 4 && thisSet.floatKey:
+		hash = hashFloat32(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+	case unsafe.Sizeof(key) == unsafe.Sizeof("") && thisSet.stringKey && isLongString(unsafe.Pointer(&key)): //nolint:gosec
+		hash = hashing.HashLongString(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
+	default:
+		hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+		element = key
+	}
+	if thisSet.nanEqual != nil && holdsNaN(element) {
+		g, s, found := thisSet.findNaN(element, hash)
+		if found {
+			thisSet.removeAt(g, s)
+		}
+		return found
+	}
 	H2 := (hash & 0x0000_0000_0000_007f)
-	groupCount := uint64(len(thisSet.groupCtrl))
+	groupCtrl := thisSet.groupCtrl
+	groupSlot := thisSet.groupSlot
+	groupCount := uint64(len(groupCtrl))
+	_ = groupSlot[groupCount-1] // bounds-check elimination hint
 	currentGroupIndex := getGroupIndex(hash, groupCount)
 	for {
-		ctrl := thisSet.groupCtrl[currentGroupIndex]
+		ctrl := groupCtrl[currentGroupIndex]
+		emptyMatches := set3ctlrMatchEmpty(ctrl)
 		H2matches := set3ctlrMatchH2(ctrl, H2)
 		if H2matches != 0 {
-			slot := &(thisSet.groupSlot[currentGroupIndex])
+			slot := &(groupSlot[currentGroupIndex])
 			for H2matches != 0 {
-				s := set3nextMatch(&H2matches)
+				// set s to the next match, i.e. the index of the next matching slot (starting from the LSB)
+				s := bits.TrailingZeros64(H2matches) >> 3 // returns the number of consecutive zero bits starting from the least-significant bit (LSB), e.g., for b=0b0010_1000, it returns 3
+				// clear the according bit in H2matches
+				H2matches &= H2matches - 1
 				if element == slot[s] {
-					// found - already in Set3, just return
+					// Found. This is removeAt written out on purpose: as a call
+					// here it cost Remove+Add 6.7% for uint64 (rtcompare), so
+					// the plain probe keeps its own copy and only the NaN probe
+					// calls removeAt. Change both or neither;
+					// TestRemoveAtMatchesTheInlineRemoval holds them equal.
+					//
 					// optimization: if |m.ctrl[g]| contains any empty
-					// metadata bytes, we can physically delete |element|
+					// metadata byte, we can actually delete |element|
 					// rather than placing a tombstone.
-					// The observation is that any probes into group |g|
-					// would already be terminated by the existing empty
-					// slot, and therefore reclaiming slot |s| will not
-					// cause premature termination of probes into |g|.
-					if set3ctlrMatchEmpty(ctrl) != 0 {
-						thisSet.groupCtrl[currentGroupIndex] = setCTRLat(ctrl, set3Empty, s)
+					// Any probes into group |g| would already be terminated
+					// by the existing empty slot. Therefore, reclaiming slot
+					// |s| will not cause premature termination of probes into |g|.
+					if emptyMatches != 0 {
+						groupCtrl[currentGroupIndex] = setCTRLat(ctrl, set3Empty, s)
 						thisSet.resident--
 					} else {
-						thisSet.groupCtrl[currentGroupIndex] = setCTRLat(ctrl, set3Deleted, s)
+						groupCtrl[currentGroupIndex] = setCTRLat(ctrl, set3Deleted, s)
 						thisSet.dead++
 						/*
-							// unfortunately, this is an invalid optimization, as the algorithm might stop searching for elements to early.
-							// if they spilled over in the next group, we unfortunately need all the tumbstones...
+							// unfortunately, the following would be an invalid optimization. The algorithm might stop searching for elements too early.
+							// In cases where the elements with a matching H2 spill over in the next group, we need the tombstones.
 							if group.ctrl == set3AllDeleted {
 								group.ctrl = set3AllEmpty
 								thisSet.dead -= set3groupSize
@@ -695,7 +1171,10 @@ func (thisSet *Set3[T]) Remove(element T) bool {
 						*/
 					}
 					var k T
-					thisSet.groupSlot[currentGroupIndex][s] = k
+					groupSlot[currentGroupIndex][s] = k
+					if thisSet.removeLeftTooManyTombstones() {
+						thisSet.compactInPlace()
+					}
 					return true
 				}
 			}
@@ -703,20 +1182,73 @@ func (thisSet *Set3[T]) Remove(element T) bool {
 
 		// |element| is not in group |g|,
 		// stop probing if we see an empty slot
-		emptyMatches := set3ctlrMatchEmpty(ctrl)
 		if emptyMatches != 0 {
 			// |element| absent
 			return false
 		}
 		currentGroupIndex++ // linear probing
-		if currentGroupIndex >= groupCount {
+		if currentGroupIndex == groupCount {
 			currentGroupIndex = 0
 		}
 	}
 }
 
+// removeAt clears the element in slot s of group g, which the caller has found
+// to be the one to remove. Only the NaN probe in Remove calls it; the plain
+// probe carries the same steps written out, because a call on that path cost
+// Remove+Add 6.7% for uint64. TestRemoveAtMatchesTheInlineRemoval holds the
+// two equal.
+func (thisSet *Set3[T]) removeAt(g uint64, s int) {
+	ctrl := thisSet.groupCtrl[g]
+	// optimization: if the group contains any empty metadata byte, we can
+	// actually delete the element rather than placing a tombstone. Any probes
+	// into this group would already be terminated by the existing empty slot.
+	// Therefore, reclaiming slot s will not cause premature termination of
+	// probes into it.
+	if set3ctlrMatchEmpty(ctrl) != 0 {
+		thisSet.groupCtrl[g] = setCTRLat(ctrl, set3Empty, s)
+		thisSet.resident--
+	} else {
+		thisSet.groupCtrl[g] = setCTRLat(ctrl, set3Deleted, s)
+		thisSet.dead++
+		/*
+			// unfortunately, the following would be an invalid optimization. The algorithm might stop searching for elements too early.
+			// In cases where the elements with a matching H2 spill over in the next group, we need the tombstones.
+			if group.ctrl == set3AllDeleted {
+				group.ctrl = set3AllEmpty
+				thisSet.dead -= set3groupSize
+				thisSet.resident -= set3groupSize
+			}
+		*/
+	}
+	var k T
+	thisSet.groupSlot[g][s] = k
+	if thisSet.removeLeftTooManyTombstones() {
+		thisSet.compactInPlace()
+	}
+}
+
+// removeLeftTooManyTombstones reports whether the table now holds enough
+// tombstones to be worth reclaiming.
+//
+// The check lives on the removal path rather than the insert path, and only in
+// the branch that actually creates a tombstone. That is where the cost belongs:
+// insertion is the common call, removal is rarer, and a removal that finds an
+// empty slot in its group clears the slot outright and never gets here at all.
+//
+// Keeping tombstones under a quarter of the limit is also what lets Add grow
+// unconditionally. resident counts live elements plus tombstones; if tombstones
+// can never be more than a quarter of the limit, then resident reaching the
+// limit means live elements are more than three quarters of it, and growing is
+// the right answer rather than a guess. The two constants are the same pair the
+// load-factor note at the top of this file describes, read from the other end:
+// three quarters live is one quarter dead.
+func (thisSet *Set3[T]) removeLeftTooManyTombstones() bool {
+	return uint64(thisSet.dead)*growthDenominator >= uint64(thisSet.elementLimit)*(growthDenominator-growthNumerator)
+}
+
 /*
-Removes all elements from thisSet that are in thatSet.
+RemoveAll removes all elements from thisSet that are in thatSet.
 
 If thatSet is nil, nothing happens.
 
@@ -741,7 +1273,7 @@ func (thisSet *Set3[T]) RemoveAll(thatSet *Set3[T]) {
 }
 
 /*
-Removes all elements from thisSet that are passed as arguments.
+RemoveAllOf removes all elements from thisSet that are passed as arguments.
 
 If no arguments are passed, nothing happens.
 
@@ -763,7 +1295,7 @@ func (thisSet *Set3[T]) RemoveAllOf(args ...T) {
 }
 
 /*
-Removes all elements from thisSet that are in the data array.
+RemoveAllFromArray removes all elements from thisSet that are in the data array.
 
 If data is nil, nothing happens.
 
@@ -785,7 +1317,7 @@ func (thisSet *Set3[T]) RemoveAllFromArray(data []T) {
 }
 
 /*
-Creates a new Set3 as a mathematical difference between thisSet and thatSet. The result is a new Set3 that contains elements that are in thisSet but not in thatSet.
+Subtract creates a new Set3 as a mathematical difference between thisSet and thatSet. The result is a new Set3 that contains elements that are in thisSet but not in thatSet.
 
 If thatSet is nil, Subtract returns a clone of thisSet.
 
@@ -815,7 +1347,9 @@ func (thisSet *Set3[T]) Subtract(thatSet *Set3[T]) *Set3[T] {
 }
 
 /*
-Clear removes all elements from thisSet.
+Clear removes all elements from thisSet. Please note that the backing data structure is not resized,
+so after Clear no memory is freed. If you want to free memory, create a new Set3 via [Empty] or
+[EmptyWithCapacity].
 
 Example:
 
@@ -825,20 +1359,19 @@ Example:
 	set.Clear()  // set will be empty, Count() will return 0
 */
 func (thisSet *Set3[T]) Clear() {
-	// var k T
+	var k T
 	for grpidx := range len(thisSet.groupCtrl) {
 		thisSet.groupCtrl[grpidx] = set3AllEmpty
-		/*
-			for j := range set3groupSize {
-				thisSet.groupSlot[grpidx][j] = k
-			}
-		*/
+		// make sure to clear all slots to avoid memory leaks in case T contains pointers
+		for j := range set3groupSize {
+			thisSet.groupSlot[grpidx][j] = k
+		}
 	}
 	thisSet.resident, thisSet.dead = 0, 0
 }
 
 /*
-Creates a new Set3 as a mathematical intersection between this and that. The result is a new Set3 that contains elements that are in both sets.
+Intersect creates a new Set3 as a mathematical intersection between this and that. The result is a new Set3 that contains elements that are in both sets.
 
 If thatSet is nil, Intersect returns an empty Set3.
 
@@ -880,7 +1413,7 @@ func (thisSet *Set3[T]) Intersect(thatSet *Set3[T]) *Set3[T] {
 }
 
 /*
-Creates a new Set3 as a mathematical intersection between thisSet and the elements of the data array. The result is a new Set3.
+IntersectWithArray creates a new Set3 as a mathematical intersection between thisSet and the elements of the data array. The result is a new Set3.
 
 If data is nil, IntersectWithArray returns an empty Set3.
 
@@ -915,7 +1448,7 @@ func (thisSet *Set3[T]) IntersectWithArray(data []T) *Set3[T] {
 }
 
 /*
-Checks if thisSet contains any element that is also present in thatSet. This function also provides a quick way to check if two Set3 are disjoint (i.e. !ContainsAny).
+ContainsAny checks if thisSet contains any element that is also present in thatSet. This function also provides a quick way to check if two Set3 are disjoint (i.e. !ContainsAny).
 
 Returns false if thatSet is nil.
 
@@ -955,7 +1488,7 @@ func (thisSet *Set3[T]) ContainsAny(thatSet *Set3[T]) bool {
 }
 
 /*
-Checks if thisSet contains any of the given argument values.
+ContainsAnyOf checks if thisSet contains any of the given argument values.
 
 Returns false if the number of arguments is zero.
 
@@ -980,7 +1513,7 @@ func (thisSet *Set3[T]) ContainsAnyOf(args ...T) bool {
 }
 
 /*
-Checks if thisSet contains any element fromthe given data array.
+ContainsAnyFromArray checks if thisSet contains any element from the given data array.
 
 Returns false if data is nil.
 
@@ -1019,16 +1552,13 @@ func (thisSet *Set3[T]) Size() uint32 {
 	return thisSet.resident - thisSet.dead
 }
 
-func (thisSet *Set3[T]) calcNextGroupCount() uint32 {
-	n := len(thisSet.groupCtrl) * 2
-	if thisSet.dead >= (thisSet.resident / 2) {
-		n = len(thisSet.groupCtrl)
-	}
-	return uint32(n) //nolint:gosec
+func calcNextGroupCount(currentGroupCount uint32) uint32 {
+	n := uint32(max(math.Ceil(float64(currentGroupCount)*3.0/2.0), 2))
+	return groupCountFor(n)
 }
 
 /*
-Rorganizes the backend of thisSet for optimal space efficiency: This call rehashes thisSet to a size matching its current element count.
+Rehash reorganizes the backend of thisSet for optimal space efficiency: This call rehashes thisSet to a size matching its current element count.
 
 Example:
 
@@ -1039,12 +1569,11 @@ Example:
 	set.Rehash() // saves memory consumed by set
 */
 func (thisSet *Set3[T]) Rehash() {
-	numGroups := calcReqNrOfGroups(thisSet.Size()) //nolint:gosec
-	thisSet.rehashToNumGroups(numGroups)
+	thisSet.rehashToNumGroups(groupCountFor(calcReqNrOfGroups(thisSet.Size())))
 }
 
 /*
-Rorganizes the backend of thisSet: RehashToCapacity redistributs the elements of thisSet onto a new hashset in its backend, e.g., to ensure faster element access.
+RehashToCapacity reorganizes the backend of thisSet: RehashToCapacity redistributes the elements of thisSet onto a new hashset in its backend, e.g., to ensure faster element access.
 
 If newSize is smaller than the current number of elements in thisSet, this function does nothing. If newSize is equal to the current number of elements in thisSet, this function does the same as [Rehash].
 
@@ -1060,57 +1589,72 @@ func (thisSet *Set3[T]) RehashToCapacity(newCapacity uint32) {
 	if newCapacity < thisSet.Size() {
 		return
 	}
-	newNumGroups := calcReqNrOfGroups(newCapacity)
-	thisSet.rehashToNumGroups(newNumGroups)
+	thisSet.rehashToNumGroups(groupCountFor(calcReqNrOfGroups(newCapacity)))
 }
 
 func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 	oldNumGroups := len(thisSet.groupCtrl)
-	oldGroupCtrl := make([]uint64, oldNumGroups)
-	oldGroupSlot := make([][set3groupSize]T, oldNumGroups)
-	copy(oldGroupCtrl, thisSet.groupCtrl)
-	copy(oldGroupSlot, thisSet.groupSlot)
+	oldGroupCtrl := thisSet.groupCtrl
+	oldGroupSlot := thisSet.groupSlot
 
-	thisSet.hashFunction = maphash.NewSeed(thisSet.hashFunction)
-	thisSet.elementLimit = uint32(float64(newNumGroups) * set3maxAvgGroupLoad)
-	thisSet.resident, thisSet.dead = 0, 0
+	thisSet.seed = randomSeed() // new seed to break up the collision pattern that triggered this rehash
 	thisSet.groupCtrl = make([]uint64, newNumGroups)
 	thisSet.groupSlot = make([][set3groupSize]T, newNumGroups)
+	thisSet.elementLimit = uint32(float64(newNumGroups) * set3maxAvgGroupLoad)
+	thisSet.resident, thisSet.dead = 0, 0
 	for i := range newNumGroups {
 		thisSet.groupCtrl[i] = set3AllEmpty
 	}
 	grpCnt := uint64(newNumGroups)
+	newGroupCtrl := thisSet.groupCtrl
+	newGroupSlot := thisSet.groupSlot
 	for oldGroupIndex := 0; oldGroupIndex < oldNumGroups; oldGroupIndex++ {
 		ctrl := oldGroupCtrl[oldGroupIndex]
-		if ctrl&set3hiBits != set3hiBits { // not all positions empty or deleted
-			for s := range set3groupSize {
-				if isAnElementAt(ctrl, s) {
-					elementToAdd := oldGroupSlot[oldGroupIndex][s]
+		if ctrl&set3hiBits == set3hiBits { // all positions empty or deleted
+			continue
+		}
+		elemMask := ^ctrl & set3hiBits
+		for elemMask != 0 {
+			s := bits.TrailingZeros64(elemMask) >> 3
+			elemMask &= elemMask - 1
+			elementToAdd := oldGroupSlot[oldGroupIndex][s]
 
-					// inlined and optimized Add implementation instead of Set3.Add(oldGroup.slot[s])
-					hash := thisSet.hashFunction.Hash(elementToAdd)
-					H2 := (hash & 0x0000_0000_0000_007f)
-					grpIdx := getGroupIndex(hash, uint64(newNumGroups))
-					stillSearchingSpace := true
-					for stillSearchingSpace {
-						// optimization: we know it cannot be in thisSet yet so skip
-						// searching for the hashcode and start searching for an empty slot
-						// immediately
-						matches := set3ctlrMatchEmpty(thisSet.groupCtrl[grpIdx])
-
-						if matches != 0 {
-							// empty spot -> element can't be in Set3 (see Contains) -> insert
-							s := set3nextMatch(&matches)
-							thisSet.groupCtrl[grpIdx] = setCTRLat(thisSet.groupCtrl[grpIdx], H2, s)
-							thisSet.groupSlot[grpIdx][s] = elementToAdd
-							thisSet.resident++
-							stillSearchingSpace = false
-						}
-						grpIdx++ // carousel through all groups
-						if grpIdx >= grpCnt {
-							grpIdx = 0
-						}
-					}
+			// inlined and optimized Add implementation instead of Set3.Add(oldGroup.slot[s])
+			var hash uint64
+			switch key := elementToAdd; {
+			case unsafe.Sizeof(key) == 8 && thisSet.wordKey:
+				hash = hashWord(*(*uint64)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+			case unsafe.Sizeof(key) == 8 && thisSet.floatKey:
+				hash = hashWord(foldFloat64(*(*uint64)(unsafe.Pointer(&key))), thisSet.seed) //nolint:gosec
+			case unsafe.Sizeof(key) == 4 && thisSet.wordKey:
+				hash = hashHalfWord(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+			case unsafe.Sizeof(key) == 4 && thisSet.floatKey:
+				hash = hashFloat32(*(*uint32)(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+			case unsafe.Sizeof(key) == unsafe.Sizeof("") && thisSet.stringKey && isLongString(unsafe.Pointer(&key)): //nolint:gosec
+				hash = hashing.HashLongString(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				elementToAdd = key
+			default:
+				hash = thisSet.hash(noescape(unsafe.Pointer(&key)), thisSet.seed) //nolint:gosec
+				elementToAdd = key
+			}
+			H2 := (hash & 0x0000_0000_0000_007f)
+			grpIdx := getGroupIndex(hash, uint64(newNumGroups))
+			for {
+				// optimization: as the element comes from a set, we know it cannot already be
+				// in thisSet, so skip searching for the hashcode and start searching for
+				// an empty slot immediately
+				matches := set3ctlrMatchEmpty(newGroupCtrl[grpIdx])
+				if matches != 0 {
+					// empty spot -> element can't be in Set3 (see Contains) -> insert
+					slot := bits.TrailingZeros64(matches) >> 3
+					newGroupCtrl[grpIdx] = setCTRLat(newGroupCtrl[grpIdx], H2, slot)
+					newGroupSlot[grpIdx][slot] = elementToAdd
+					thisSet.resident++
+					break
+				}
+				grpIdx++ // carousel through all groups
+				if grpIdx == grpCnt {
+					grpIdx = 0
 				}
 			}
 		}
