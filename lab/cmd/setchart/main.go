@@ -224,8 +224,8 @@ func headlineTable(rows []runtimeRow) string {
 	return b.String()
 }
 
-// memoryTable summarises the footprint per fill history: geometric means over
-// the sizes measured, and the best and worst ratio. A single size would not do,
+// memoryTable summarises the footprint per fill history, for small and for large
+// sets: geometric means over the sizes measured, and the best and worst ratio. A single size would not do,
 // because both containers follow a sawtooth as they grow and the ratio at one
 // size is an accident of where in the two sawteeth it falls.
 func memoryTable(rows []memoryRow) string {
@@ -234,19 +234,21 @@ func memoryTable(rows []memoryRow) string {
 	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, shape := range distinct(rows, func(r memoryRow) string { return r.shape }) {
 		for _, keyType := range distinct(rows, func(r memoryRow) string { return r.keyType }) {
-			group := filter(rows, func(r memoryRow) bool { return r.shape == shape && r.keyType == keyType })
-			if len(group) == 0 {
-				continue
+			for _, band := range memoryBands {
+				group := filter(rows, func(r memoryRow) bool { return r.shape == shape && r.keyType == keyType && band.holds(r) })
+				if len(group) == 0 {
+					continue
+				}
+				lo, hi := group[0].ratio, group[0].ratio
+				for _, r := range group {
+					lo, hi = min(lo, r.ratio), max(hi, r.ratio)
+				}
+				fmt.Fprintf(&b, "| `%s` | %s | %s … %s (%d) | %.1f B/elem | %.1f B/elem | **%.2f×** | %.2f … %.2f |\n",
+					shape, keyType, shortCount(group[0].size), shortCount(group[len(group)-1].size), len(group),
+					geomean(group, func(r memoryRow) float64 { return r.set3PerElem }),
+					geomean(group, func(r memoryRow) float64 { return r.mapPerElem }),
+					geomean(group, func(r memoryRow) float64 { return r.ratio }), lo, hi)
 			}
-			lo, hi := group[0].ratio, group[0].ratio
-			for _, r := range group {
-				lo, hi = min(lo, r.ratio), max(hi, r.ratio)
-			}
-			fmt.Fprintf(&b, "| `%s` | %s | %s … %s (%d) | %.1f B/elem | %.1f B/elem | **%.2f×** | %.2f … %.2f |\n",
-				shape, keyType, shortCount(group[0].size), shortCount(group[len(group)-1].size), len(group),
-				geomean(group, func(r memoryRow) float64 { return r.set3PerElem }),
-				geomean(group, func(r memoryRow) float64 { return r.mapPerElem }),
-				geomean(group, func(r memoryRow) float64 { return r.ratio }), lo, hi)
 		}
 	}
 	b.WriteString("\nRetained heap after a full collection, with the container reachable.\n\n")

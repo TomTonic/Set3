@@ -197,6 +197,19 @@ func (s scale) niceTicks(count int) []float64 {
 				out = append(out, v)
 			}
 		}
+		if len(out) >= 3 {
+			return out
+		}
+		// Powers of ten alone would leave a short axis with one or two labels.
+		out = nil
+		for e := math.Floor(s.dataMin); e <= math.Ceil(s.dataMax); e++ {
+			for _, m := range []float64{1, 2, 5} {
+				v := m * math.Pow(10, e)
+				if math.Log10(v) >= s.dataMin-1e-9 && math.Log10(v) <= s.dataMax+1e-9 {
+					out = append(out, v)
+				}
+			}
+		}
 		return out
 	}
 	span := s.dataMax - s.dataMin

@@ -52,19 +52,25 @@
 //
 // # What is measured
 //
-// Ten workloads, most of them shaped after something a program actually does
-// with a set, across four key types and five set sizes up to two million
-// elements, chosen so that they do not all meet the native map at the same point
-// of its growth cycle. See [Workloads] for the list and [scenarioDoc] for what each one
-// stands for. Memory is a separate pass: the retained heap of a populated
-// container, measured after a full collection, across four fill histories.
+// Fourteen workloads, weighted by what programs do with sets. The five common
+// uses — probing a set built from the smaller side of a join, deduplicating a
+// stream, filling a set to hand it on, and two membership filters — run for
+// integers, strings and structs alike at nine sizes from five elements to two
+// million (the join up to a third of a million). The others isolate one cost or
+// stand for a rarer use and run at a few sizes; the three that keep replacing
+// elements are the edge case and run at two. The sizes are chosen so that they do
+// not all meet the native map at the same point of its growth cycle. See
+// [Workloads] for the list and the reasons.
+//
+// Memory is a separate pass: the retained heap of a populated container, measured
+// after a full collection, across four fill histories.
 //
 // # Running it
 //
 //	go test -tags set3lab -run TestCompareSuite -timeout 0 ./lab/setcompare
 //
 // The default run, six processes one after another, takes several hours —
-// five and a half on an M1 Pro — and writes
+// see lab/README.md — and writes
 // lab/results/setcompare/*.csv. Everything is configurable through SET3_CMP_*
 // environment variables, see [Config]. Feed the CSVs to lab/cmd/setchart to
 // get the SVGs the README embeds.

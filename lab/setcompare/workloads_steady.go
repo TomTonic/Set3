@@ -40,8 +40,8 @@ import (
 // stream, and it is a power of two so the batch loop indexes it with a mask.
 func queryStreamLen(size int) int {
 	n := nextPow2(4 * size)
-	if n < 1024 {
-		n = 1024
+	if n < 4096 {
+		n = 4096
 	}
 	if n > 1<<16 {
 		n = 1 << 16
@@ -70,7 +70,9 @@ func queryStreamLen(size int) int {
 // where the map is fuller than Set3 ever gets.
 func buildLookupWorkload[T comparable](w *Workload, mk keyMaker[T], size int, hitRatio float64, equalLoad bool) (*Workload, error) {
 	members := buildKeys(mk, memberDomain, size)
-	misses := buildKeys(mk, missDomain, size)
+	// Real queries that miss are not the same few keys all over again, which for
+	// a tiny set the branch predictor would learn.
+	misses := buildKeys(mk, missDomain, max(size, 1024))
 	queries := mixedQueries(members, misses, hitRatio, queryStreamLen(size))
 	mask := uint64(len(queries) - 1)
 
@@ -81,7 +83,7 @@ func buildLookupWorkload[T comparable](w *Workload, mk keyMaker[T], size int, hi
 			return nil, fmt.Errorf("the native map is %.0f%% full at this size and Set3 fills to %.0f%% at most, so they cannot be compared at the same occupancy",
 				100*w.MapLoadFactor, 100*set3MaxReachableLoad)
 		}
-	} else {
+	} else if size >= minSizeToWeigh {
 		_, w.MapLoadFactor = measureNativeMapSlots(members, size)
 		w.Set3LoadFactor = measureSet3Load(members, size, capacity)
 	}
@@ -166,17 +168,18 @@ func buildLookupWorkload[T comparable](w *Workload, mk keyMaker[T], size int, hi
 // churn-fresh came to report 207 kB per operation for a workload that
 // allocates nothing once settled.
 //
-// One full window turn is enough: tombstones reach their limit, an eighth of the
-// element limit, well inside it.
+// For Set3 one full window turn is enough: tombstones reach their limit, an eighth
+// of the element limit, well inside it. The map takes longer, it splits tables for
+// a few turns more, and settles after about four.
 //
 // Both sides are warmed, and through the batch functions themselves, so that
 // their cursors stay in step and Verify still has something coherent to check.
-func warmToSteadyState(w *Workload, ops int) {
-	if ops <= 0 {
+func warmToSteadyState(w *Workload, turn int) {
+	if turn <= 0 {
 		return
 	}
-	w.Set3Batch(uint64(ops)) //nolint:gosec
-	w.MapBatch(uint64(ops))  //nolint:gosec
+	w.Set3Batch(uint64(4 * turn)) //nolint:gosec
+	w.MapBatch(uint64(4 * turn))  //nolint:gosec
 }
 
 // buildChurnFreshWorkload is a fixed-size window over keys the container has
@@ -226,11 +229,8 @@ func buildChurnFreshWorkload[T comparable](w *Workload, mk keyMaker[T], size int
 	initial = nil
 
 	w.ItemsPerOp = 1
-	// The table allocates once while it settles from the presized capacity into
-	// its steady state, and again on each rehash that drops tombstones. Both are
-	// rare and amortised, but they are real allocations inside the measured
-	// region, which is exactly what this flag is for.
-	w.Allocating = true
+	// Neither side allocates once it has settled: Remove drops tombstones in place.
+	w.Allocating = false
 
 	curSet, curMap := window, window
 	w.Set3Batch = func(n uint64) {

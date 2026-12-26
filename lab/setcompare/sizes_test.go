@@ -20,7 +20,8 @@ import (
 // It requires that no default size is a power of two, that the first four
 // runtime sizes fall into four different quarters of a doubling, that weighing
 // real maps at them finds both a sparse and a dense one, and that the memory
-// sizes cover whole doublings evenly.
+// sizes start at the tiny sets and cover whole doublings evenly once the elements
+// outweigh the fixed parts.
 func TestSizesCoverTheMapsGrowthCycle(t *testing.T) {
 	cfg, err := LoadConfig(false)
 	if err != nil {
@@ -30,6 +31,10 @@ func TestSizesCoverTheMapsGrowthCycle(t *testing.T) {
 		if bits.OnesCount(uint(n)) == 1 { //nolint:gosec
 			t.Errorf("%d is a power of two", n)
 		}
+	}
+
+	if first, last := cfg.MemorySizes[0], cfg.MemorySizes[len(cfg.MemorySizes)-1]; first != SizeTiny || last < SizeRAM/2 {
+		t.Errorf("the memory sizes run from %d to %d", first, last)
 	}
 
 	tiers := []int{SizeL1, SizeL2, SizeMid, SizeL3}
@@ -49,8 +54,9 @@ func TestSizesCoverTheMapsGrowthCycle(t *testing.T) {
 		t.Errorf("the map's occupancy only ranges from %.2f to %.2f over %v", sparsest, densest, tiers)
 	}
 
-	if n := len(cfg.MemorySizes); n%memorySizesPerDoubling != 0 {
-		t.Errorf("%d memory sizes at %d per doubling: their average favours a part of a doubling", n, memorySizesPerDoubling)
+	large := slices.DeleteFunc(slices.Clone(cfg.MemorySizes), func(n int) bool { return n < SizeL1 })
+	if n := len(large); n%memorySizesPerDoubling != 0 {
+		t.Errorf("%d large memory sizes at %d per doubling: their average favours a part of a doubling", n, memorySizesPerDoubling)
 	}
 }
 

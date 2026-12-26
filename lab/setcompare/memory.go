@@ -154,6 +154,10 @@ func measureMemoryCell(shape, keyType string, size, repeats int) MemoryResult {
 	return MemoryResult{Shape: shape, KeyType: keyType, Size: size, Note: "unknown key type"}
 }
 
+// memoryElementsPerReading is how many elements a reading of the memory pass
+// covers at least, spread over as many containers as that takes.
+const memoryElementsPerReading = 20_000
+
 // memoryFor measures both containers for one shape.
 //
 // The key material is allocated before the first MemStats reading and stays
@@ -173,22 +177,33 @@ func memoryFor[T comparable](shape, keyType string, size, repeats int, mk keyMak
 	mapBytes := make([]float64, 0, repeats)
 	var elements int
 
-	for range repeats {
-		retained, built, mallocs := measureOnce(func() any {
-			s, n := buildSet3Shape(shape, keys, size)
-			elements = n
-			return s
-		}, keys)
-		set3Bytes = append(set3Bytes, retained)
-		res.Set3BuildBytes, res.Set3BuildMallocs = built, mallocs
+	// A small container weighs less than what the runtime allocates now and then
+	// for itself, so many of them are weighed together. The slices that hold them
+	// exist before the first reading and cancel like the keys.
+	copies := max(1, memoryElementsPerReading/size)
+	sets := make([]*set3.Set3[T], copies)
+	maps := make([]map[T]struct{}, copies)
 
+	for range repeats {
+		clear(sets)
+		retained, built, mallocs := measureOnce(func() any {
+			for i := range sets {
+				sets[i], elements = buildSet3Shape(shape, keys, size)
+			}
+			return nil
+		}, keys, sets)
+		set3Bytes = append(set3Bytes, retained/float64(copies))
+		res.Set3BuildBytes, res.Set3BuildMallocs = built/float64(copies), mallocs/float64(copies)
+
+		clear(maps)
 		retained, built, mallocs = measureOnce(func() any {
-			m, n := buildMapShape(shape, keys, size)
-			elements = n
-			return m
-		}, keys)
-		mapBytes = append(mapBytes, retained)
-		res.MapBuildBytes, res.MapBuildMallocs = built, mallocs
+			for i := range maps {
+				maps[i], elements = buildMapShape(shape, keys, size)
+			}
+			return nil
+		}, keys, maps)
+		mapBytes = append(mapBytes, retained/float64(copies))
+		res.MapBuildBytes, res.MapBuildMallocs = built/float64(copies), mallocs/float64(copies)
 	}
 
 	res.Elements = elements

@@ -132,7 +132,7 @@ func runtimeCells(cfg Config) []runtimeCell {
 		}
 		for _, keyType := range cfg.KeyTypes {
 			for _, size := range cfg.Sizes {
-				if info.appliesTo(keyType, size) && cfg.wantsCell(info.name, keyType, size) {
+				if cfg.schedules(info, keyType, size) {
 					cells = append(cells, runtimeCell{info, keyType, size})
 				}
 			}
@@ -257,8 +257,9 @@ func describeCell(cfg Config, c runtimeCell) RuntimeResult {
 		return res
 	}
 	res.Repeats, res.ValidationRuns = step.repeats, step.validationRuns
-	measureAllocations(w, &res, allocProbeOps(pilotNs))
-	auditAllocationFlag(w, &res)
+	ops := allocProbeOps(pilotNs)
+	measureAllocations(w, &res, ops)
+	auditAllocationFlag(w, &res, warmOpNs(w, ops))
 	return res
 }
 
@@ -472,10 +473,10 @@ func estimateBatchNs(opt rtcompare.CollectOptions, opNs float64) float64 {
 // allocates rarely rather than never: a sliding window reuses tombstones until
 // it cannot, and then rehashes. One operation either catches that or misses it,
 // and both answers are wrong — 278 kilobytes per operation, or nothing at all.
-// Probing about a millisecond's worth of operations amortises the rare event
+// Probing about ten milliseconds' worth of operations amortises the rare event
 // over the many that do not allocate, which is the number a reader wants.
 func allocProbeOps(opNs float64) uint64 {
-	const probeWindowNs = 1e6
+	const probeWindowNs = 1e7
 	if opNs <= 0 {
 		return 1
 	}
@@ -507,6 +508,21 @@ func pilotOpNs(w *Workload) float64 {
 		return float64(rtcompare.DiffTimeStamps(t0, t1))
 	}
 	return math.Max(one(w.Set3Batch), one(w.MapBatch))
+}
+
+// warmOpNs is what one operation of the faster candidate takes in a run of ops of
+// them. A single operation, as pilotOpNs times it, starts with cold caches and
+// takes several times as long if it is a short one.
+func warmOpNs(w *Workload, ops uint64) float64 {
+	fastest := math.Inf(1)
+	for _, b := range []rtcompare.Batch{w.Set3Batch, w.MapBatch} {
+		b(ops)
+		t0 := rtcompare.SampleTime()
+		b(ops)
+		t1 := rtcompare.SampleTime()
+		fastest = min(fastest, float64(rtcompare.DiffTimeStamps(t0, t1))/float64(ops))
+	}
+	return fastest
 }
 
 // planBudget picks the highest rung of the ladder whose predicted cost fits the
@@ -561,15 +577,17 @@ func measureAllocations(w *Workload, res *RuntimeResult, ops uint64) {
 	res.MapAllocBytesPerItem, res.MapMallocsPerItem = allocPerItem(w.MapBatch, w.ItemsPerOp, ops)
 }
 
-// allocationFlagThreshold is the per-operation allocation above which a
-// workload counts as allocating. It is one Go page: below that, a batch of any
-// plausible length cannot push the heap far enough to trigger a collection
-// inside itself, so there is nothing for GCBetween to keep out of the measured
-// region — and everything for it to cost. See collectOptionsFor.
-const allocationFlagThreshold = 8192
+// allocationFlagThreshold is what a batch has to allocate for its workload to
+// count as allocating. Go collects no earlier than at four megabytes of heap; a
+// batch that allocates less than a quarter of that rarely has a collection inside
+// it, so there is nothing for GCBetween to keep out of the measured region — and
+// everything for it to cost. See collectOptionsFor.
+const allocationFlagThreshold = 1 << 20
 
 // auditAllocationFlag checks the workload's declared allocation behaviour
 // against what it actually allocated, and records a disagreement in the row.
+// opNs is what one operation takes in a batch, from which follows how many a
+// batch holds.
 //
 // The declaration decides the garbage collection strategy, and the wrong
 // strategy silently biases the result by several percentage points in Set3's
@@ -579,19 +597,19 @@ const allocationFlagThreshold = 8192
 // the reasoning that its iterator hands out a closure per pass, and it turned
 // out the compiler stack-allocates that closure and the workload allocates
 // nothing at all.
-func auditAllocationFlag(w *Workload, res *RuntimeResult) {
-	perOp := res.Set3AllocBytesPerItem * w.ItemsPerOp
-	mapPerOp := res.MapAllocBytesPerItem * w.ItemsPerOp
-	if mapPerOp > perOp {
-		perOp = mapPerOp
+func auditAllocationFlag(w *Workload, res *RuntimeResult, opNs float64) {
+	perOp := max(res.Set3AllocBytesPerItem, res.MapAllocBytesPerItem) * w.ItemsPerOp
+	perBatch := perOp * max(1, float64(targetBatchDuration.Nanoseconds())/max(opNs, 1))
+	limit := float64(allocationFlagThreshold)
+	if w.Allocating {
+		limit /= 2 // just below the threshold either strategy is fine
 	}
-	allocates := perOp >= allocationFlagThreshold
-	if allocates == w.Allocating {
+	if (perBatch >= limit) == w.Allocating {
 		return
 	}
 	res.Note = joinNotes(res.Note, fmt.Sprintf(
-		"workload is declared Allocating=%v but allocates %.0f bytes per operation; "+
-			"the garbage collection strategy for this row is the wrong one", w.Allocating, perOp))
+		"workload is declared Allocating=%v but allocates %.0f bytes per batch; "+
+			"the garbage collection strategy for this row is the wrong one", w.Allocating, perBatch))
 }
 
 // allocPerItem runs a batch of operations and reports what it allocated, per

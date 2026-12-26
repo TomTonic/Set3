@@ -92,7 +92,7 @@ named comparison recorded by each process, pooled in the parent (see below).
 | `../hashing/*_rtcompare_test.go` | Lab code that does not live here. It carries the `set3lab` tag like everything in this directory, but sits in the `hashing` package because it compares package-internal closure builders — the word-mixing struct hasher against the seed-threading chain, generated closures against the maphash fallback, unrolled against looped, the fixed-size block helpers against the generic path — and a replica of any of them would be a baseline nobody could check. Run them with `go test -tags set3lab -run TestRtcompare_ -v ./hashing`. |
 | [`inlining/`](inlining) | What it costs `Set3` to call its hash: the library against generated copies of it that differ only in how they reach the hash, down to not calling it at all. `SET3_INLINING_REGEN=1` rewrites the copies after a change to `set3.go` or `compact.go`. |
 | [`setbench/`](setbench) | The older `Set3` vs. `map[T]struct{}` measurements: lookup and insert/delete comparisons over five key routes — the only place a float struct key is measured inside a set — and a lookup sweep over sizes, plus the historical fill/lookup series, the memory footprint survey and a randomised operation mix for CPU profiling. |
-| [`setcompare/`](setcompare) | The current `Set3` vs. `map[T]struct{}` suite: thirteen workloads across four key types and five sizes, every cell measured in several processes and pooled, plus a calibrated memory pass. Writes CSV. |
+| [`setcompare/`](setcompare) | The current `Set3` vs. `map[T]struct{}` suite: fourteen workloads, weighted by what programs do with sets, across four key types and nine sizes from five elements to two million, every cell measured in several processes and pooled, plus a calibrated memory pass. Writes CSV. |
 | [`cmd/powerchi2/`](cmd/powerchi2) | Chi-squared power and sample-size calculator, used to size the tests in `hashquality`. |
 | [`cmd/primetest/`](cmd/primetest) | Standalone driver for the primality search that `internal/prime` does inside the library. |
 | [`cmd/setchart/`](cmd/setchart) | Turns `setcompare`'s CSV into the SVG charts the top-level README embeds. |
@@ -136,8 +136,8 @@ go run  -tags set3lab ./lab/cmd/setchart -in lab/results/setcompare
 
 The first command runs every cell in six child processes, one after another,
 with a fresh heap layout, a shuffled cell order and an alternating build order
-in each, and pools what they measured. That took six hours and twenty minutes
-on an M1 Pro — several times what one process would, and the price of numbers that
+in each, and pools what they measured. That takes about eight hours on an
+M1 Pro — several times what one process would, and the price of numbers that
 survive a fresh start. The description of each cell (occupancy, allocation,
 hash route) and the memory pass involve no timing and run once, in the parent,
 afterwards. It writes `runtime.csv`, `memory.csv`, `loadcurve.csv` and
@@ -146,17 +146,30 @@ second reads them and writes the SVGs plus `README-snippet.md`, which holds the
 markdown to paste. Drawing is instant, so a chart can be reworked without
 measuring again.
 
-`int` runs in three workloads only, to confirm that it behaves as `uint64`.
+What runs where follows from how programs use sets, not from what is easy to
+measure. In 4,500 sets of twenty Go projects, a fifth deduplicate within one
+loop, a sixth are built and then probed like one side of a join, a sixth hold
+constants and are only looked up, a quarter are filled and handed on, and six in
+ten hold strings. One in fifteen both inserts and removes. So:
+
+| Workloads | Key types | Sizes |
+| --- | --- | --- |
+| `join`, `dedup-stream`, `build-growing`, `lookup-hit30`, `lookup-hit95` | `uint64`, `string`, struct | all nine, 5 to 2.25 million (`join` to 335,000) |
+| `build-presized`, `iterate`, `intersect`, `graph-visited`, and the lookups at equal occupancy (`-eqload`) | those that make sense | three or four |
+| `mixed-index`, `sliding-window`, `churn-fresh`, which keep replacing elements | two each | 1,100 and 335,000 |
+| `join`, `lookup-hit30` for `int`, to confirm that it behaves as `uint64` | `int` | four |
+
+`SET3_CMP_SIZES` overrides this: every workload then runs at the sizes given.
 
 The README's section on Go 1.28 comes from a second run against the map layout
-planned for that release, which Go 1.27 builds on request. It took two and a
-half hours:
+planned for that release, which Go 1.27 builds on request. It takes about
+five hours:
 
 ```sh
 GOEXPERIMENT=mapsplitgroup \
 SET3_CMP_OUT=../results/setcompare-mapsplitgroup SET3_CMP_TAG=mapsplitgroup \
 SET3_CMP_SKIP_CURVE=1 SET3_CMP_KEYS=uint64,string,struct3x64 \
-SET3_CMP_SCENARIOS=lookup-hit30,lookup-hit95,build-presized,build-growing,sliding-window,mixed-index,iterate \
+SET3_CMP_SCENARIOS=join,dedup-stream,build-growing,lookup-hit30,lookup-hit95,iterate,sliding-window \
   go test -tags set3lab -run TestCompareSuite -v -count=1 -timeout 0 ./lab/setcompare
 ```
 
@@ -209,7 +222,7 @@ Useful settings:
 
 | Variable | Effect |
 | --- | --- |
-| `SET3_CMP_SIZES=1100,50000` | measure only these set sizes. Avoid measuring only powers of two: the native map is always sparse there |
+| `SET3_CMP_SIZES=1100,50000` | measure every workload at these set sizes, and only at them. Avoid measuring only powers of two: the native map is always sparse there |
 | `SET3_CMP_MEM_SIZES=1100,50000` | measure memory at these sizes instead; the default is four per doubling |
 | `SET3_CMP_KEYS=uint64` | measure only this key type |
 | `SET3_CMP_SCENARIOS=lookup-hit30,iterate` | measure only these workloads |

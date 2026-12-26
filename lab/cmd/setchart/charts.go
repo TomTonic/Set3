@@ -264,20 +264,41 @@ func memoryChart(rows []memoryRow, keyType, subtitle string) *canvas {
 		}
 		drawLinePanel(c, px, py, panelW, panelH, shape, "bytes per element",
 			[]series{{name: "Set3", color: colSet3, points: set3Pts}, {name: "map", color: colMap, points: mapPts}},
-			false)
-		if ratio := geomean(group, func(r memoryRow) float64 { return r.ratio }); ratio > 0 {
-			c.text(px+panelW-10, py+34, fmt.Sprintf("on average Set3 uses %.0f%% of the map's bytes", ratio*100), 11, colWin, "end", "600")
+			true)
+		text := ""
+		for _, band := range memoryBands {
+			if ratio := geomean(filter(group, band.holds), func(r memoryRow) float64 { return r.ratio }); ratio > 0 {
+				if text != "" {
+					text += ", "
+				}
+				text += fmt.Sprintf("%.0f%% %s", ratio*100, band.name)
+			}
 		}
+		c.text(px+panelW-10, py+34, "Set3 / map: "+text, 11, colText, "end", "600")
 	}
 	footnote(c, height-26, []string{
-		"Heap still live after a full collection, with the container reachable and the key material held constant. The x axis is logarithmic.",
+		"Heap still live after a full collection, with the container reachable and the key material held constant. Both axes logarithmic.",
 	})
 	return c
 }
 
+// memoryBand is a range of sizes whose memory is averaged on its own.
+type memoryBand struct {
+	name  string
+	holds func(memoryRow) bool
+}
+
+// memoryBands keeps small sets out of the average of large ones: below a thousand
+// elements the fixed parts of a container weigh as much as its elements, above it
+// they vanish, and a mean over both describes neither.
+var memoryBands = []memoryBand{
+	{"below 1,000 elements", func(r memoryRow) bool { return r.size < 1000 }},
+	{"from 1,000 up", func(r memoryRow) bool { return r.size >= 1000 }},
+}
+
 // drawLinePanel draws one framed panel with a titled pair of axes and its
-// series. logY selects a logarithmic vertical axis, which the cost panels want
-// and the memory panels do not.
+// series. logY selects a logarithmic vertical axis, which suits values that span
+// more than one order of magnitude.
 func drawLinePanel(c *canvas, x, y, w, h float64, title, unit string, ss []series, logY bool) {
 	const (
 		padLeft   = 52

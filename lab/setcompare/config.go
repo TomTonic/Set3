@@ -26,20 +26,34 @@ import (
 	"time"
 )
 
-// Size tiers used across the suite. They are spread over three orders of
-// magnitude on purpose: the interesting part of a hash table comparison is
-// where the table stops fitting into a cache level, and that boundary moves
-// with the machine.
+// Size tiers used across the suite. The four below a thousand are the sizes most
+// sets in real programs have: they are created, filled and dropped within one
+// function, and what creating them costs matters as much as what a lookup does.
+// The others are spread over three orders of magnitude, because the interesting
+// part of comparing large tables is where they stop fitting into a cache level,
+// and that boundary moves with the machine.
 //
 // They are also spread over the native map's growth cycle. The map doubles, so
 // how full it is depends on where between two doublings a size falls: about 44%
 // just after a table has split, 87% just before. Powers of two, which this suite
 // used to measure, all sit at the same, sparse place and make the map look
-// larger than it usually is. Successive tiers are a factor of about 6.7 apart,
-// two and three quarter doublings, so that each of the first four meets the map
-// a quarter of a cycle away from the others: presized, it is about 51, 43, 72
-// and 60 percent full. TestSizesCoverTheMapsGrowthCycle checks the spread.
+// larger than it usually is. From SizeL1 on, successive tiers are a factor of about
+// 6.7 apart, two and three quarter doublings, so that each of the first four
+// meets the map a quarter of a cycle away from the others: presized, it is about
+// 51, 43, 72 and 60 percent full. TestSizesCoverTheMapsGrowthCycle checks the
+// spread.
 const (
+	// SizeTiny fits into the single group of eight slots a new map starts with,
+	// and into the first table of an empty Set3.
+	SizeTiny = 5
+	// SizeSmall no longer fits into the map's first group and still fits into
+	// Set3's first table.
+	SizeSmall = 12
+	// SizeFew has outgrown the first table of both.
+	SizeFew = 45
+	// SizeSome is a few kilobytes: a table that has grown several times and
+	// still is in the L1 cache.
+	SizeSome = 300
 	// SizeL1 fits in L1/L2 on every machine — pure instruction cost, no misses.
 	SizeL1 = 1_100
 	// SizeL2 is a table of about a hundred kilobytes, around the L1 boundary.
@@ -64,10 +78,13 @@ const (
 const memorySizesPerDoubling = 4
 
 // memorySizes returns the sizes the memory pass measures by default, evenly
-// spaced on a logarithmic axis from SizeL1 to SizeRAM, eleven doublings.
+// spaced on a logarithmic axis from SizeTiny to SizeRAM, 31 below SizeL1 and
+// eleven whole doublings from there.
+// SizeL1 is one of them, which keeps the others off the powers of two.
 func memorySizes() []int {
 	var sizes []int
-	for i := 0; ; i++ {
+	first := int(math.Round(memorySizesPerDoubling * math.Log2(float64(SizeTiny)/SizeL1)))
+	for i := first; ; i++ {
 		n := int(math.Round(SizeL1 * math.Pow(2, float64(i)/memorySizesPerDoubling)))
 		if n > SizeRAM {
 			return sizes
@@ -100,6 +117,12 @@ type Config struct {
 	// Sizes are the set sizes the runtime pass measures, and the memory pass as
 	// well if SET3_CMP_SIZES sets them. Comma separated.
 	Sizes []int
+
+	// AllSizes runs every workload at all of Sizes. Off by default: workloads
+	// that isolate one cost, or stand for a rare use, name the few sizes they
+	// need, see scenarioInfo.sizes. SET3_CMP_SIZES turns it on, because someone
+	// who asks for a size wants to see it.
+	AllSizes bool
 
 	// MemorySizes are the set sizes of the memory pass, which can afford many
 	// more; see memorySizes. SET3_CMP_MEM_SIZES, comma separated.
@@ -178,8 +201,8 @@ type Config struct {
 // LoadConfig builds a Config from the environment, falling back to the
 // defaults documented on each field.
 //
-// short selects the reduced schedule used by `go test -short`: two small
-// sizes, one key type, a two-second budget. It exists so that CI can prove the
+// short selects the reduced schedule used by `go test -short`: a tiny and a
+// middling size, one key type, a two-second budget. It exists so that CI can prove the
 // suite still compiles and runs end to end in well under a minute without
 // pretending the numbers mean anything.
 //
@@ -191,7 +214,7 @@ func LoadConfig(short bool) (Config, error) {
 		OutDir:         envString("SET3_CMP_OUT", "../results/setcompare"),
 		Budget:         envDuration("SET3_CMP_BUDGET", 15*time.Second),
 		HardCap:        envDuration("SET3_CMP_HARDCAP", 300*time.Second),
-		Sizes:          []int{SizeL1, SizeL2, SizeMid, SizeL3, SizeRAM},
+		Sizes:          []int{SizeTiny, SizeSmall, SizeFew, SizeSome, SizeL1, SizeL2, SizeMid, SizeL3, SizeRAM},
 		MemorySizes:    memorySizes(),
 		LoadCurveSizes: []int{SizeL2, SizeMid, SizeRAM},
 		KeyTypes:       []string{keyTypeUint64, keyTypeInt, keyTypeString, keyTypeStruct},
@@ -206,7 +229,8 @@ func LoadConfig(short bool) (Config, error) {
 		cfg.Sizes = append(cfg.Sizes, SizeHuge)
 	}
 	if short {
-		cfg.Sizes = []int{SizeL1, SizeL2}
+		cfg.Sizes = []int{SizeSmall, SizeL1}
+		cfg.AllSizes = true
 		cfg.MemorySizes = cfg.Sizes
 		cfg.LoadCurveSizes = []int{SizeL2}
 		cfg.KeyTypes = []string{keyTypeUint64}
@@ -220,7 +244,7 @@ func LoadConfig(short bool) (Config, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("SET3_CMP_SIZES: %w", err)
 		}
-		cfg.Sizes, cfg.MemorySizes = sizes, sizes
+		cfg.Sizes, cfg.MemorySizes, cfg.AllSizes = sizes, sizes, true
 	}
 	if raw := os.Getenv("SET3_CMP_MEM_SIZES"); raw != "" {
 		sizes, err := parseInts(raw)
@@ -260,8 +284,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("no sizes selected")
 	}
 	for _, n := range slices.Concat(c.Sizes, c.MemorySizes) {
-		if n < 16 {
-			return fmt.Errorf("size %d is too small to say anything about a hash table", n)
+		if n < 1 {
+			return fmt.Errorf("size %d is not a number of elements", n)
 		}
 	}
 	if len(c.KeyTypes) == 0 {
@@ -372,6 +396,21 @@ func envDuration(key string, def time.Duration) time.Duration {
 		return def
 	}
 	return v
+}
+
+// schedules reports whether this run measures the workload for the given key type
+// and size: always if AllSizes is set and the workload can run there, otherwise
+// only at the sizes the workload names for itself.
+func (c Config) schedules(info scenarioInfo, keyType string, size int) bool {
+	if !info.appliesTo(keyType, size) || !c.wantsCell(info.name, keyType, size) {
+		return false
+	}
+	sizes := info.sizes
+	if keyType == keyTypeInt {
+		// int is there to confirm that it behaves as uint64, which a few sizes do.
+		sizes = isolatedSizes
+	}
+	return c.AllSizes || sizes == nil || slices.Contains(sizes, size)
 }
 
 // wantsCell reports whether one cell is in the Cells filter. An empty filter
