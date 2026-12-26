@@ -64,6 +64,12 @@ func GenerateNaNEqualFunction(t reflect.Type) EqualFunction {
 	if t == nil {
 		return nil
 	}
+	switch t.Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.String, reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
+		return nil // no float in there; every new set asks, and this is quicker than the cache
+	}
 	if v, ok := nanEqualCache.Load(t); ok {
 		return v.(EqualFunction)
 	}

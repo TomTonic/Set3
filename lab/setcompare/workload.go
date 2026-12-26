@@ -357,13 +357,13 @@ func buildWorkload[T comparable](scenario, keyType string, size int, mk keyMaker
 	case scDedupStream:
 		return buildDedupWorkload(base, mk, size), nil
 	case scLookupHit30:
-		return buildLookupWorkload(base, mk, size, 0.30, false), nil
+		return buildLookupWorkload(base, mk, size, 0.30, false)
 	case scLookupHit95:
-		return buildLookupWorkload(base, mk, size, 0.95, false), nil
+		return buildLookupWorkload(base, mk, size, 0.95, false)
 	case scLookupHit30Eq:
-		return buildLookupWorkload(base, mk, size, 0.30, true), nil
+		return buildLookupWorkload(base, mk, size, 0.30, true)
 	case scLookupHit95Eq:
-		return buildLookupWorkload(base, mk, size, 0.95, true), nil
+		return buildLookupWorkload(base, mk, size, 0.95, true)
 	case scSlidingWindow:
 		return buildSlidingWindowWorkload(base, mk, size), nil
 	case scChurnFresh:

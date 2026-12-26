@@ -258,17 +258,15 @@ func memoryChart(rows []memoryRow, keyType, subtitle string) *canvas {
 		py := headerH + float64(i/cols)*(panelH+gapY)
 
 		var set3Pts, mapPts []point
-		ratio := 0.0
 		for _, r := range group {
 			set3Pts = append(set3Pts, point{float64(r.size), r.set3PerElem})
 			mapPts = append(mapPts, point{float64(r.size), r.mapPerElem})
-			ratio = r.ratio
 		}
 		drawLinePanel(c, px, py, panelW, panelH, shape, "bytes per element",
 			[]series{{name: "Set3", color: colSet3, points: set3Pts}, {name: "map", color: colMap, points: mapPts}},
 			false)
-		if ratio > 0 {
-			c.text(px+panelW-10, py+34, fmt.Sprintf("Set3 uses %.0f%% of the map's bytes", ratio*100), 11, colWin, "end", "600")
+		if ratio := geomean(group, func(r memoryRow) float64 { return r.ratio }); ratio > 0 {
+			c.text(px+panelW-10, py+34, fmt.Sprintf("on average Set3 uses %.0f%% of the map's bytes", ratio*100), 11, colWin, "end", "600")
 		}
 	}
 	footnote(c, height-26, []string{
@@ -324,13 +322,18 @@ func drawLinePanel(c *canvas, x, y, w, h float64, title, unit string, ss []serie
 		c.line(left, ty, right, ty, colGrid, 1, "")
 		c.text(left-7, ty+4, formatTick(t), 10, colMuted, "end", "400")
 	}
-	for _, s := range ss {
-		for _, p := range s.points {
-			tx := xs.at(p.x)
-			c.line(tx, bottom, tx, bottom+4, colAxis, 1, "")
-			c.text(tx, bottom+17, shortCount(int(p.x)), 10, colMuted, "middle", "400")
+	// Label every size that has room; a chart with many sizes shows a curve
+	// and needs only a few of them named.
+	const labelWidth = 34
+	labelled := math.Inf(-1)
+	for _, p := range ss[0].points {
+		tx := xs.at(p.x)
+		if tx-labelled < labelWidth {
+			continue
 		}
-		break
+		labelled = tx
+		c.line(tx, bottom, tx, bottom+4, colAxis, 1, "")
+		c.text(tx, bottom+17, shortCount(int(p.x)), 10, colMuted, "middle", "400")
 	}
 	c.line(left, bottom, right, bottom, colAxis, 1, "")
 
@@ -340,8 +343,12 @@ func drawLinePanel(c *canvas, x, y, w, h float64, title, unit string, ss []serie
 			pts = append(pts, [2]float64{xs.at(p.x), ys.at(p.y)})
 		}
 		c.polyline(pts, s.color, 2)
+		radius := 3.0
+		if len(pts) > 12 {
+			radius = 1.5
+		}
 		for _, p := range pts {
-			c.circle(p[0], p[1], 3, s.color)
+			c.circle(p[0], p[1], radius, s.color)
 		}
 	}
 }

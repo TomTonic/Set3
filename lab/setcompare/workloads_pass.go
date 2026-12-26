@@ -37,7 +37,7 @@ import (
 // The two variants answer different questions. Presized is the steady cost of
 // insertion with no rehashing anywhere in it, which is the number to quote for
 // a bulk load. Growing includes the whole rehash cascade from the default
-// capacity of 21 up to the final size, amortised over the elements — that is
+// capacity of 14 up to the final size, amortised over the elements — that is
 // the number the README's fill chart shows, and the one most programs actually
 // pay because most programs do not know the size in advance.
 func buildFillWorkload[T comparable](w *Workload, mk keyMaker[T], size int, presized bool) *Workload {

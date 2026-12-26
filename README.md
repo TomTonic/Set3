@@ -506,9 +506,10 @@ memory. The raw results are in
 
 `Remove` can clear a slot outright only when its group has an empty slot to
 terminate probes with; in a crowded table it usually does not, and leaves a
-tombstone instead. Tombstones count as occupied for the purpose of the load
-limit, so a workload that removes as often as it inserts can push a table to
-grow while holding a constant number of elements. `Add` reuses a tombstone only
+tombstone instead. If tombstones counted towards the load limit, a workload that
+removes as often as it inserts could push a table to grow while holding a
+constant number of elements. `Add` therefore grows the table for live elements
+only, and `Remove` keeps the tombstones few. `Add` reuses a tombstone only
 when one happens to lie on the probe path of the element being inserted.
 
 Whether that drifts depends entirely on where the new keys come from, and the
@@ -543,10 +544,10 @@ The reclamation is `compactInPlace` in [compact.go](compact.go), Abseil's
 tombstone becomes empty and every live element becomes a tombstone, then walks
 the table moving each element to where it would now probe to, swapping when the
 target is still occupied. It allocates nothing — no second table — and a test
-asserts that at several sizes. `Remove` calls it when tombstones reach a quarter
-of the element limit — equivalently, when the live elements are at or below
-three quarters of it. Abseil draws its line within a hair of the same place, at
-25/32.
+asserts that at several sizes. `Remove` calls it when tombstones reach an eighth
+of the element limit, so a group of eight never holds more than 5.4 elements and
+tombstones on average. A higher threshold would compact less often and make
+lookups in a churning set slower.
 
 The check lives in `Remove` rather than in `Add` for two reasons: tombstones are
 created there and nowhere else, and removal is the rarer operation in practice,
@@ -596,7 +597,7 @@ of allocating a container still dominate. Raw results are
 
 The following chart illustrates the time required to insert random uint64 values into newly allocated sets.
 The displayed times encompass the set allocation process.
-All sets were allocated with an initial capacity of 21 elements, which is the current default in Set3.
+All sets were allocated with an initial capacity of 21 elements, the default in Set3 at the time; today it is 14.
 As a result, rehashing occurs—sometimes multiple times—for larger sets.
 This effect is clearly visible in the two charts below.
 

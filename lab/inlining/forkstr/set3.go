@@ -32,12 +32,12 @@ import (
 // growthNumerator/growthDenominator is what keeps a set that removes as often
 // as it inserts from quietly leaving that operating point.
 //
-// resident counts every slot that is not empty, tombstones included. Remove can
+// live counts the elements, dead the tombstones. Remove can
 // clear a slot outright only when its group still has an empty slot to
 // terminate probes with, and in a full table it usually does not; it leaves a
 // tombstone instead. Add reuses a tombstone only when one happens to lie on the
 // probe path of the element being inserted. So a window whose element count
-// never changes still pushes resident up, and a table that grew on that
+// never changes still fills the table up, and a table that grew on that
 // pressure has spent memory on nothing.
 //
 // Whether it drifts depends on where the keys come from, and the difference is
@@ -48,23 +48,32 @@ import (
 // its table 2.25x and settled at 36% occupancy with 43% of its non-empty slots
 // tombstones.
 //
-// The rule is one quarter, read from two ends. Remove reclaims the tombstones
-// whenever they reach a quarter of the limit — see removeLeftTooManyTombstones,
-// which is on the removal path because that is where tombstones are made, and
-// only in the branch that actually makes one. That bound is also what lets Add
-// grow without asking any questions: if tombstones can never exceed a quarter
-// of the limit, then resident reaching the limit means live elements are past
-// three quarters of it, and growing is the right answer rather than a guess.
+// Two rules prevent that. Add grows the table only when the live elements reach
+// the limit; tombstones do not count. Remove reclaims the tombstones whenever
+// they reach an eighth of the limit — see removeLeftTooManyTombstones, which is
+// on the removal path because that is where tombstones are made, and only in
+// the branch that actually makes one. Together they keep the slots in use,
+// tombstones included, at or below 1.125 times the limit: 5.4 of 8 per group,
+// so probes always find an empty slot to stop at. The fraction trades the cost of
+// reclaiming against the length of the probes in a churning set.
+//
+// Counting tombstones towards growth, as Set3 once did, made a set created at
+// exactly the right capacity grow by half on its first replaced elements.
 //
 // Reclaiming is compactInPlace, which rearranges the table it already has
-// instead of allocating a replacement. Abseil draws the same line at 25/32 and
-// reclaims the same way.
+// instead of allocating a replacement, the way Abseil does it.
 const (
 	set3groupSize       = 8
 	set3maxAvgGroupLoad = 4.8
 
-	growthNumerator   = 3
-	growthDenominator = 4
+	growthNumerator   = 7
+	growthDenominator = 8
+
+	// startGroups is the size of the table Empty starts with: three groups, room
+	// for 14 elements. Most sets are created without a size and many stay small,
+	// so a larger start wastes memory on them. Three groups also grow straight to
+	// five; two would grow twice in quick succession, to three and then to five.
+	startGroups = 3
 
 	set3loBits uint64 = 0x0101010101010101
 	set3hiBits uint64 = 0x8080808080808080
@@ -132,7 +141,7 @@ type Set3[T comparable] struct {
 	nanEqual     hashing.EqualFunction
 	groupCtrl    []uint64
 	groupSlot    [][set3groupSize]T
-	resident     uint32
+	live         uint32
 	dead         uint32
 	elementLimit uint32
 	// wordKey selects hashWord or hashHalfWord, by the size of T, over hash;
@@ -146,16 +155,16 @@ type Set3[T comparable] struct {
 	stringKey bool
 }
 
-// hashesAsWord reports whether T's elements are hashed inline by their bits, by
-// hashWord and hashHalfWord: the 64-bit and 32-bit integers, pointers and
+// hashesAsWord reports whether elements of this kind are hashed inline by their
+// bits, by hashWord and hashHalfWord: the 64-bit and 32-bit integers, pointers and
 // channels, and types defined on them. Addresses are close together and multiples
 // of eight or more, but hashWord spreads them like random numbers;
 // TestAddressesSpreadLikeRandom in lab/hashquality shows it.
 //
 // Size alone cannot tell, because a float64 is as wide as a uint64 but has to
 // hash -0.0 like +0.0 and every NaN alike.
-func hashesAsWord[T comparable]() bool {
-	switch reflect.TypeFor[T]().Kind() {
+func hashesAsWord(kind reflect.Kind) bool {
+	switch kind {
 	case reflect.Uint64, reflect.Int64, reflect.Uint32, reflect.Int32, reflect.Uint, reflect.Int,
 		reflect.Uintptr, reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
 		return true // from reflect.Uint on, the platform decides between the two
@@ -164,11 +173,11 @@ func hashesAsWord[T comparable]() bool {
 	}
 }
 
-// hashesAsFloat reports whether T's elements are hashed inline after foldFloat64
-// or inside hashFloat32: float64, float32 and types defined on them. A struct
+// hashesAsFloat reports whether elements of this kind are hashed inline after
+// foldFloat64 or inside hashFloat32: float64, float32 and types defined on them. A struct
 // or array around a float is not among them and keeps its generated hash.
-func hashesAsFloat[T comparable]() bool {
-	switch reflect.TypeFor[T]().Kind() {
+func hashesAsFloat(kind reflect.Kind) bool {
+	switch kind {
 	case reflect.Float64, reflect.Float32:
 		return true
 	default:
@@ -303,7 +312,7 @@ func (thisSet *Set3[T]) String() string {
 }
 
 /*
-Empty creates a new and empty Set3 with a reasonable default initial capacity. Choose this constructor if you have no idea on how big your set will be.
+Empty creates a new and empty Set3 with room for 14 elements. Choose this constructor if you have no idea on how big your set will be, and [EmptyWithCapacity] if you do: it saves the set from growing while you fill it.
 You can add as many elements to this set as you like, the backing data structure will automatically be reorganized to fit your needs.
 
 Example:
@@ -314,7 +323,12 @@ Example:
 	set.Add(3)
 */
 func Empty[T comparable]() *Set3[T] {
-	return EmptyWithCapacity[T](21)
+	// Kept small enough for the compiler to inline, with constant sizes: a set
+	// that never leaves the calling function then lives on its stack, first table
+	// included, and costs no allocation at all, as a small map does. Creating and
+	// filling a set of five uint64 took half the time that way.
+	// TestLocalSetNeedsNoAllocation fails when this is lost.
+	return (&Set3[T]{groupCtrl: make([]uint64, startGroups), groupSlot: make([][set3groupSize]T, startGroups)}).setUp()
 }
 
 /*
@@ -329,22 +343,25 @@ Example:
 func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] {
 	reqNrOfGroups := calcReqNrOfGroups(initialCapacity)
 	nrOfGroups := groupCountFor(reqNrOfGroups)
-	seed := randomSeed()
-	result := &Set3[T]{
-		seed:         seed,
-		hash:         hashing.MakeRuntimeHasher[T](seed).Func(),
-		wordKey:      hashesAsWord[T](),
-		floatKey:     hashesAsFloat[T](),
-		stringKey:    reflect.TypeFor[T]().Kind() == reflect.String,
-		nanEqual:     hashing.MakeNaNEqual[T](),
-		groupCtrl:    make([]uint64, nrOfGroups),
-		groupSlot:    make([][set3groupSize]T, nrOfGroups),
-		elementLimit: uint32(float64(nrOfGroups) * set3maxAvgGroupLoad),
+	return (&Set3[T]{groupCtrl: make([]uint64, nrOfGroups), groupSlot: make([][set3groupSize]T, nrOfGroups)}).setUp()
+}
+
+// setUp makes thisSet, which has nothing but its zeroed table yet, an empty set
+// ready for use, and returns it. It is separate from the constructors so that
+// Empty stays small enough to be inlined.
+func (thisSet *Set3[T]) setUp() *Set3[T] {
+	kind := reflect.TypeFor[T]().Kind()
+	thisSet.seed = randomSeed()
+	thisSet.hash = hashing.MakeRuntimeHasher[T](thisSet.seed).Func()
+	thisSet.wordKey = hashesAsWord(kind)
+	thisSet.floatKey = hashesAsFloat(kind)
+	thisSet.stringKey = kind == reflect.String
+	thisSet.nanEqual = hashing.MakeNaNEqual[T]()
+	thisSet.elementLimit = elementLimitFor(uint32(len(thisSet.groupCtrl))) //nolint:gosec
+	for i := range thisSet.groupCtrl {
+		thisSet.groupCtrl[i] = set3AllEmpty
 	}
-	for i := range nrOfGroups {
-		result.groupCtrl[i] = set3AllEmpty
-	}
-	return result
+	return thisSet
 }
 
 // randomSeed returns a random, non-zero hash seed.
@@ -369,8 +386,17 @@ func groupCountFor(reqNrOfGroups uint32) uint32 {
 	return uint32(prime.Next(uint64(reqNrOfGroups))) //nolint:gosec
 }
 
+// elementLimitFor returns how many elements groups groups take before the table
+// grows. The largest tables have room for more than a uint32 counts, so it stops
+// at the largest uint32 instead of wrapping around.
+func elementLimitFor(groups uint32) uint32 {
+	return uint32(min(float64(groups)*set3maxAvgGroupLoad, math.MaxUint32))
+}
+
+// calcReqNrOfGroups returns the smallest number of groups whose element limit is
+// at least reqCapa, so that a set filled to its capacity does not grow.
 func calcReqNrOfGroups(reqCapa uint32) uint32 {
-	reqNrOfGroups := uint32((float64(reqCapa) + set3maxAvgGroupLoad - 1) / set3maxAvgGroupLoad)
+	reqNrOfGroups := uint32(math.Ceil(float64(reqCapa) / set3maxAvgGroupLoad))
 	if reqNrOfGroups <= 1 {
 		return 1
 	}
@@ -466,7 +492,7 @@ func (thisSet *Set3[T]) Clone() *Set3[T] {
 		groupCtrl:    make([]uint64, len(thisSet.groupCtrl)),
 		groupSlot:    make([][set3groupSize]T, len(thisSet.groupSlot)),
 		elementLimit: thisSet.elementLimit,
-		resident:     thisSet.resident,
+		live:         thisSet.live,
 		dead:         thisSet.dead,
 	}
 	copy(result.groupCtrl, thisSet.groupCtrl)
@@ -570,7 +596,7 @@ func (thisSet *Set3[T]) findNaN(element T, hash uint64) (group uint64, slot int,
 		ctrl := groupCtrl[g]
 		for m := set3ctlrMatchH2(ctrl, H2); m != 0; m &= m - 1 {
 			s := bits.TrailingZeros64(m) >> 3
-			if thisSet.nanEqual(p, unsafe.Pointer(&groupSlot[g][s])) { //nolint:gosec
+			if thisSet.nanEqual(p, noescape(unsafe.Pointer(&groupSlot[g][s]))) { //nolint:gosec
 				return g, s, true
 			}
 		}
@@ -817,12 +843,9 @@ func (thisSet *Set3[T]) ToArray() []T {
 
 // grow moves the table to the next size up.
 //
-// It is the only thing the insert path has to decide, and it can be
-// unconditional because Remove holds the number of tombstones below a quarter
-// of the limit. resident is live elements plus tombstones, so once tombstones
-// are bounded, resident reaching the limit means the elements really are there
-// and the table really is out of room. See the note on the constants at the top
-// of this file, and removeLeftTooManyTombstones.
+// Add calls it when the live elements reach the limit, so the table really is
+// out of room. Tombstones never cause growth; Remove keeps them bounded. See the
+// note on the constants at the top of this file, and removeLeftTooManyTombstones.
 //
 // It is not part of Add's body. Add carries the probe loop and is far past the
 // inliner's budget either way, but keeping this out of it still measurably
@@ -841,7 +864,7 @@ Example:
 	set.Add(7)
 */
 func (thisSet *Set3[T]) Add(element T) {
-	if thisSet.resident >= thisSet.elementLimit {
+	if thisSet.live >= thisSet.elementLimit {
 		thisSet.grow()
 	}
 	var hash uint64
@@ -905,6 +928,7 @@ func (thisSet *Set3[T]) Add(element T) {
 				groupCtrl[firstDeletedGroup] = setCTRLat(ctrlDeleted, H2, firstDeletedSlot)
 				groupSlot[firstDeletedGroup][firstDeletedSlot] = element
 				thisSet.dead--
+				thisSet.live++
 				return
 			}
 
@@ -912,7 +936,7 @@ func (thisSet *Set3[T]) Add(element T) {
 			s := bits.TrailingZeros64(emptyMatches) >> 3 // returns the number of consecutive zero bits starting from the least-significant bit (LSB), e.g., for b=0b0010_1000, it returns 3
 			groupCtrl[currentGroupIndex] = setCTRLat(ctrl, H2, s)
 			groupSlot[currentGroupIndex][s] = element
-			thisSet.resident++
+			thisSet.live++
 			return
 		}
 		currentGroupIndex++ // carousel through all groups
@@ -1086,17 +1110,17 @@ func (thisSet *Set3[T]) Remove(element T) bool {
 					// |s| will not cause premature termination of probes into |g|.
 					if emptyMatches != 0 {
 						groupCtrl[currentGroupIndex] = setCTRLat(ctrl, set3Empty, s)
-						thisSet.resident--
+						thisSet.live--
 					} else {
 						groupCtrl[currentGroupIndex] = setCTRLat(ctrl, set3Deleted, s)
 						thisSet.dead++
+						thisSet.live--
 						/*
 							// unfortunately, the following would be an invalid optimization. The algorithm might stop searching for elements too early.
 							// In cases where the elements with a matching H2 spill over in the next group, we need the tombstones.
 							if group.ctrl == set3AllDeleted {
 								group.ctrl = set3AllEmpty
 								thisSet.dead -= set3groupSize
-								thisSet.resident -= set3groupSize
 							}
 						*/
 					}
@@ -1137,17 +1161,17 @@ func (thisSet *Set3[T]) removeAt(g uint64, s int) {
 	// probes into it.
 	if set3ctlrMatchEmpty(ctrl) != 0 {
 		thisSet.groupCtrl[g] = setCTRLat(ctrl, set3Empty, s)
-		thisSet.resident--
+		thisSet.live--
 	} else {
 		thisSet.groupCtrl[g] = setCTRLat(ctrl, set3Deleted, s)
 		thisSet.dead++
+		thisSet.live--
 		/*
 			// unfortunately, the following would be an invalid optimization. The algorithm might stop searching for elements too early.
 			// In cases where the elements with a matching H2 spill over in the next group, we need the tombstones.
 			if group.ctrl == set3AllDeleted {
 				group.ctrl = set3AllEmpty
 				thisSet.dead -= set3groupSize
-				thisSet.resident -= set3groupSize
 			}
 		*/
 	}
@@ -1166,13 +1190,10 @@ func (thisSet *Set3[T]) removeAt(g uint64, s int) {
 // insertion is the common call, removal is rarer, and a removal that finds an
 // empty slot in its group clears the slot outright and never gets here at all.
 //
-// Keeping tombstones under a quarter of the limit is also what lets Add grow
-// unconditionally. resident counts live elements plus tombstones; if tombstones
-// can never be more than a quarter of the limit, then resident reaching the
-// limit means live elements are more than three quarters of it, and growing is
-// the right answer rather than a guess. The two constants are the same pair the
-// load-factor note at the top of this file describes, read from the other end:
-// three quarters live is one quarter dead.
+// Keeping tombstones under an eighth of the limit is also what lets Add ignore
+// them when it decides whether to grow: live elements and tombstones together
+// never use more than 1.125 times the limit, which leaves about a third of all
+// slots empty.
 func (thisSet *Set3[T]) removeLeftTooManyTombstones() bool {
 	return uint64(thisSet.dead)*growthDenominator >= uint64(thisSet.elementLimit)*(growthDenominator-growthNumerator)
 }
@@ -1297,7 +1318,7 @@ func (thisSet *Set3[T]) Clear() {
 			thisSet.groupSlot[grpidx][j] = k
 		}
 	}
-	thisSet.resident, thisSet.dead = 0, 0
+	thisSet.live, thisSet.dead = 0, 0
 }
 
 /*
@@ -1479,7 +1500,7 @@ Example:
 	c := set.Size()   // c will be 3
 */
 func (thisSet *Set3[T]) Size() uint32 {
-	return thisSet.resident - thisSet.dead
+	return thisSet.live
 }
 
 func calcNextGroupCount(currentGroupCount uint32) uint32 {
@@ -1530,8 +1551,8 @@ func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 	thisSet.seed = randomSeed() // new seed to break up the collision pattern that triggered this rehash
 	thisSet.groupCtrl = make([]uint64, newNumGroups)
 	thisSet.groupSlot = make([][set3groupSize]T, newNumGroups)
-	thisSet.elementLimit = uint32(float64(newNumGroups) * set3maxAvgGroupLoad)
-	thisSet.resident, thisSet.dead = 0, 0
+	thisSet.elementLimit = elementLimitFor(newNumGroups)
+	thisSet.live, thisSet.dead = 0, 0
 	for i := range newNumGroups {
 		thisSet.groupCtrl[i] = set3AllEmpty
 	}
@@ -1570,7 +1591,7 @@ func (thisSet *Set3[T]) rehashToNumGroups(newNumGroups uint32) {
 					slot := bits.TrailingZeros64(matches) >> 3
 					newGroupCtrl[grpIdx] = setCTRLat(newGroupCtrl[grpIdx], H2, slot)
 					newGroupSlot[grpIdx][slot] = elementToAdd
-					thisSet.resident++
+					thisSet.live++
 					break
 				}
 				grpIdx++ // carousel through all groups

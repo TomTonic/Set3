@@ -15,8 +15,10 @@
 package set3
 
 import (
+	"math"
 	"math/rand"
 	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -132,7 +134,7 @@ func testSetPut[K comparable](t *testing.T, keys []K) {
 		ok := m.Contains(key)
 		assert.True(t, ok)
 	}
-	assert.Equal(t, len(keys), int(m.resident))
+	assert.Equal(t, len(keys), int(m.live))
 }
 
 func testSetHas[K comparable](t *testing.T, keys []K) {
@@ -1084,4 +1086,125 @@ func TestRandomSeedUsesFullWidth(t *testing.T) {
 		seen |= randomSeed()
 	}
 	require.Equal(t, ^uint64(0), seen, "every one of the 64 seed bits must be reachable")
+}
+
+// TestCapacityHoldsWhatItPromises makes sure that a set created for a number of
+// elements takes that many without reorganizing itself, whatever the number is.
+//
+// EmptyWithCapacity and RehashToCapacity turn the wanted number of elements into
+// a number of groups. Rounding that down by a fraction of a group once left
+// some sizes, 1100 among them, one element short, so that the last Add made the
+// table half as large again.
+//
+// It checks the arithmetic, before the group count is rounded up to a prime,
+// for every capacity up to two million, for one in a thousand beyond, and for
+// the largest one; then it fills real sets to their capacity.
+func TestCapacityHoldsWhatItPromises(t *testing.T) {
+	check := func(capacity uint32) {
+		groups := calcReqNrOfGroups(capacity)
+		if limit := elementLimitFor(groups); limit < capacity {
+			t.Fatalf("a capacity of %d gets %d groups, which hold %d elements", capacity, groups, limit)
+		}
+	}
+	for capacity := range uint32(2_000_000) {
+		check(capacity)
+	}
+	for capacity := uint64(2_000_000); capacity < math.MaxUint32; capacity += 997 {
+		check(uint32(capacity)) //nolint:gosec
+	}
+	check(math.MaxUint32)
+
+	for _, capacity := range []uint32{0, 1, 9, 10, 14, 15, 21, 1099, 1100, 1101, 50_000} {
+		set := EmptyWithCapacity[uint32](capacity)
+		groups := len(set.groupCtrl)
+		for i := range capacity {
+			set.Add(i)
+		}
+		assert.Equal(t, groups, len(set.groupCtrl), "a set for %d elements grew while it was filled with them", capacity)
+	}
+}
+
+// TestEmptyStartsSmallAndGrowsInOneStep makes sure that a set created without a
+// size stays small while it holds few elements, and does not reorganize itself
+// over and over when it gets a few more.
+//
+// Empty starts with three groups, enough for 14 elements, and the growth rule in
+// grow takes it straight to five.
+//
+// It fills an empty set and checks the group count at each boundary: three
+// groups up to 14 elements, five up to 24, eleven after that.
+func TestEmptyStartsSmallAndGrowsInOneStep(t *testing.T) {
+	set := Empty[uint64]()
+	assert.Len(t, set.groupCtrl, 3, "a new set")
+	for i := range uint64(25) {
+		set.Add(i)
+		want := 11
+		switch n := i + 1; {
+		case n <= 14:
+			want = 3
+		case n <= 24:
+			want = 5
+		}
+		assert.Len(t, set.groupCtrl, want, "a set grown to %d elements", i+1)
+	}
+}
+
+// localRecord is an element whose equality needs more than one comparison.
+type localRecord struct {
+	name string
+	id   int64
+}
+
+// countDistinct is the kind of helper most small sets live in: the set is
+// created, used and dropped within one function.
+//
+//go:noinline
+func countDistinct[T comparable](elements []T) (distinct int) {
+	seen := Empty[T]()
+	for _, element := range elements {
+		if !seen.Contains(element) {
+			seen.Add(element)
+			distinct++
+		}
+	}
+	seen.Remove(elements[0])
+	return distinct
+}
+
+// TestLocalSetNeedsNoAllocation makes sure that a small set used within one
+// function costs no memory from the heap, which is most of what creating a small
+// set costs.
+//
+// It guards Empty, which the compiler has to inline, and the operations, which
+// must not let the table escape. Neither is visible in the results of a set, and
+// a new Go version can change both.
+//
+// It counts the allocations of a function that fills a set with up to 14
+// elements, for each way elements are hashed; then it lets one such set outgrow
+// its first table and checks that nothing gets lost on the way to the heap.
+func TestLocalSetNeedsNoAllocation(t *testing.T) {
+	words, floats, texts, records := make([]uint64, 14), make([]float64, 14), make([]string, 14), make([]localRecord, 14)
+	for i := range 14 {
+		words[i], floats[i], texts[i] = uint64(i), float64(i), strconv.Itoa(i) //nolint:gosec
+		records[i] = localRecord{texts[i], int64(i)}
+	}
+	floats[3], floats[4] = math.NaN(), math.NaN()
+
+	assert.Equal(t, 14, countDistinct(words))
+	assert.Equal(t, 13, countDistinct(floats), "two NaNs are one element")
+	assert.Equal(t, 14, countDistinct(texts))
+	assert.Equal(t, 14, countDistinct(records))
+	many := make([]string, 2000)
+	for i := range many {
+		many[i] = strconv.Itoa(i % 1000)
+	}
+	assert.Equal(t, 1000, countDistinct(many))
+
+	if testing.CoverMode() != "" {
+		t.Skip("coverage counters make Empty too large to inline")
+	}
+	assert.Zero(t, testing.AllocsPerRun(100, func() { countDistinct(words) }), "uint64")
+	assert.Zero(t, testing.AllocsPerRun(100, func() { countDistinct(floats) }), "float64")
+	assert.Zero(t, testing.AllocsPerRun(100, func() { countDistinct(texts) }), "string")
+	assert.Zero(t, testing.AllocsPerRun(100, func() { countDistinct(records) }), "struct")
 }

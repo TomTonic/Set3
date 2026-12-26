@@ -54,7 +54,7 @@ var MemoryShapes = []string{shapePresized, shapeGrown, shapeHalfRemoved, shapeWi
 // Where the native map's bytes go, since the measured figure surprises people
 // and a surprising number that cannot be explained is a number that should not
 // be quoted. Measured on Go 1.26/amd64, map[uint64]struct{} costs about 36
-// bytes per element, against Set3's 11. Two mechanisms account for all of it,
+// bytes per element at a power of two, against Set3's 15. Two mechanisms account for all of it,
 // and both are properties of the runtime rather than of anyone's benchmark:
 //
 //  1. A struct{} value is not free. The map's slot is a struct of key and
@@ -69,11 +69,11 @@ var MemoryShapes = []string{shapePresized, shapeGrown, shapeHalfRemoved, shapeWi
 //
 //  2. The occupancy differs. At 17 bytes per slot the measured 36 bytes per
 //     element works out to 2.12 slots per element, so the map is running at
-//     about 47% full — a consequence of how a Swiss table splits and how its
-//     directory grows, not of the keys. Set3 runs to its limit of 6.67 slots
-//     in 8, which is 83%.
+//     about 47% full, the sparse end of its growth cycle — a consequence of how a Swiss table splits and how its
+//     directory grows, not of the keys. Set3 runs to its limit of 4.8 slots
+//     in 8, which is 60%.
 //
-// Nine bytes per slot at 83% against seventeen at 47% is the whole of the
+// Nine bytes per slot at 60% against seventeen at 47% is the whole of the
 // difference. Note what it is not: it is not a claim that one implementation
 // wastes memory and the other does not. It is the price of a lower load factor
 // and a padded slot, and a lower load factor buys shorter probe sequences.
@@ -124,7 +124,7 @@ func MeasureMemory(cfg Config, logf func(format string, args ...any)) []MemoryRe
 	var out []MemoryResult
 	for _, shape := range MemoryShapes {
 		for _, keyType := range cfg.KeyTypes {
-			for _, size := range cfg.Sizes {
+			for _, size := range cfg.MemorySizes {
 				res := measureMemoryCell(shape, keyType, size, cfg.MemRepeats)
 				out = append(out, res)
 				logf("%-14s %-11s n=%-9d Set3 %9.2f B/elem  map %9.2f B/elem  ratio %.3f  (build: %.1f vs %.1f B/elem)%s",

@@ -32,7 +32,7 @@ import (
 // Every other scenario compares two containers at whatever occupancy each one
 // happens to choose, which conflates two different things: how the table is
 // laid out, and where on the space/time curve it is being operated. Set3 fills
-// to about 83%, Go's map to about 47%, and a lower occupancy buys shorter
+// to about 60%, Go's map to between 44% and 87% depending on the size, and a lower occupancy buys shorter
 // probe sequences at the cost of memory. A single number comparing them is the
 // sum of a layout difference and a tuning difference, and it cannot be read as
 // either.
@@ -68,8 +68,8 @@ const set3groupSizeInLab = 8.0
 // elements sits at set3MaxReachableLoad, and nothing above that exists to
 // measure. The bottom is chosen so that the last point costs roughly what the
 // native map costs per element, which makes it a like-for-like memory
-// comparison; the map's own occupancy of about 0.41 to 0.47 falls inside the
-// range, which is what the -eqload scenarios need.
+// comparison; the map's own occupancy lies inside the range just
+// after it has grown and above it later.
 //
 // They are written as fractions of the reachable maximum rather than as
 // absolute numbers, so that retuning the default moves the whole curve with it

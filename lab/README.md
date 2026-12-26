@@ -92,7 +92,7 @@ named comparison recorded by each process, pooled in the parent (see below).
 | `../hashing/*_rtcompare_test.go` | Lab code that does not live here. It carries the `set3lab` tag like everything in this directory, but sits in the `hashing` package because it compares package-internal closure builders — the word-mixing struct hasher against the seed-threading chain, generated closures against the maphash fallback, unrolled against looped, the fixed-size block helpers against the generic path — and a replica of any of them would be a baseline nobody could check. Run them with `go test -tags set3lab -run TestRtcompare_ -v ./hashing`. |
 | [`inlining/`](inlining) | What it costs `Set3` to call its hash: the library against generated copies of it that differ only in how they reach the hash, down to not calling it at all. `SET3_INLINING_REGEN=1` rewrites the copies after a change to `set3.go` or `compact.go`. |
 | [`setbench/`](setbench) | The older `Set3` vs. `map[T]struct{}` measurements: lookup and insert/delete comparisons over five key routes — the only place a float struct key is measured inside a set — and a lookup sweep over sizes, plus the historical fill/lookup series, the memory footprint survey and a randomised operation mix for CPU profiling. |
-| [`setcompare/`](setcompare) | The current `Set3` vs. `map[T]struct{}` suite: thirteen workloads across four key types and four sizes, every cell measured in several processes and pooled, plus a calibrated memory pass. Writes CSV. |
+| [`setcompare/`](setcompare) | The current `Set3` vs. `map[T]struct{}` suite: thirteen workloads across four key types and five sizes, every cell measured in several processes and pooled, plus a calibrated memory pass. Writes CSV. |
 | [`cmd/powerchi2/`](cmd/powerchi2) | Chi-squared power and sample-size calculator, used to size the tests in `hashquality`. |
 | [`cmd/primetest/`](cmd/primetest) | Standalone driver for the primality search that `internal/prime` does inside the library. |
 | [`cmd/setchart/`](cmd/setchart) | Turns `setcompare`'s CSV into the SVG charts the top-level README embeds. |
@@ -117,7 +117,7 @@ second time:
    | `SET3_HASH_EXHAUSTIVE_MULTI=1` | exhaustive multi-criteria ranking |
    | `SET3_HASH_RANK_SEEDS=n` | number of seeds in the ranking runs |
    | `SET3_RTCOMPARE_SIZE=n` | elements at rest in the `setbench` comparisons (16384 by default) |
-   | `SET3_CMP_HUGE=1` | adds the 8.4-million-element tier to the `setcompare` suite |
+   | `SET3_CMP_HUGE=1` | adds the 9-million-element tier to the `setcompare` suite |
    | `SET3_CMP_*` | everything else about `setcompare`: sizes, key types, scenarios, budget |
 
 A handful of suites are hard-skipped with a bare `t.Skip("unskip for …")`
@@ -209,13 +209,14 @@ Useful settings:
 
 | Variable | Effect |
 | --- | --- |
-| `SET3_CMP_SIZES=1000,16384` | measure only these set sizes |
+| `SET3_CMP_SIZES=1100,50000` | measure only these set sizes. Avoid measuring only powers of two: the native map is always sparse there |
+| `SET3_CMP_MEM_SIZES=1100,50000` | measure memory at these sizes instead; the default is four per doubling |
 | `SET3_CMP_KEYS=uint64` | measure only this key type |
 | `SET3_CMP_SCENARIOS=lookup-hit30,iterate` | measure only these workloads |
 | `SET3_CMP_BUDGET=30s` | more time per cell and process (15 s by default), so fewer cells fall back to a reduced schedule |
 | `SET3_CMP_PROCESSES=10` | pool over more processes (6 by default): a narrower interval, a proportionally longer run |
 | `SET3_CMP_PARALLEL=3` | run that many processes at a time: faster, but it measures a loaded machine, and its results must not be compared with a serial run's |
-| `SET3_CMP_HUGE=1` | add the 8.4-million-element tier |
+| `SET3_CMP_HUGE=1` | add the 9-million-element tier |
 | `SET3_CMP_SKIP_MEMORY=1` | runtime pass only |
 | `SET3_CMP_TAG=pgo` | label the run in `run.txt` |
 

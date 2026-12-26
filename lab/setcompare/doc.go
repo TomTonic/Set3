@@ -53,8 +53,9 @@
 // # What is measured
 //
 // Ten workloads, most of them shaped after something a program actually does
-// with a set, across four key types and five set sizes up to eight million
-// elements. See [Workloads] for the list and [scenarioDoc] for what each one
+// with a set, across four key types and five set sizes up to two million
+// elements, chosen so that they do not all meet the native map at the same point
+// of its growth cycle. See [Workloads] for the list and [scenarioDoc] for what each one
 // stands for. Memory is a separate pass: the retained heap of a populated
 // container, measured after a full collection, across four fill histories.
 //

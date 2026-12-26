@@ -208,7 +208,7 @@ func buildGroupCountsSet3Rank() []uint32 {
 	counts := make([]uint32, 0, groupCountRehashPrefix+groupCountRankCap)
 
 	// Mirror Set3's real growth sequence for early-to-mid table sizes.
-	usualStartNumber := hashbench.NextPrime(uint64(calcReqNrOfGroupsLocal(21)))
+	usualStartNumber := hashbench.NextPrime(uint64(calcReqNrOfGroupsLocal(14)))
 	current := uint32(usualStartNumber)
 	for range groupCountRehashPrefix {
 		counts = append(counts, current)

@@ -238,7 +238,7 @@ func TestRemoveAtMatchesTheInlineRemoval(t *testing.T) {
 
 		require.Equal(t, viaRemove.groupCtrl, viaRemoveAt.groupCtrl)
 		require.Equal(t, viaRemove.groupSlot, viaRemoveAt.groupSlot)
-		require.Equal(t, viaRemove.resident, viaRemoveAt.resident)
+		require.Equal(t, viaRemove.live, viaRemoveAt.live)
 		require.Equal(t, viaRemove.dead, viaRemoveAt.dead)
 		if viaRemove.dead < deadBefore {
 			compactions++

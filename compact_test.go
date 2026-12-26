@@ -44,7 +44,7 @@ func checkCompacted[T comparable](t *testing.T, set *Set3[T], want []T, groupsBe
 	require.Equal(t, groupsBefore, len(set.groupCtrl), "compaction must not change the table's size")
 	require.Zero(t, set.dead, "compaction must leave no tombstone behind")
 	require.Equal(t, uint32(len(want)), set.Size(), "compaction changed the element count") //nolint:gosec
-	require.Equal(t, set.Size(), set.resident, "after compaction every non-empty slot must hold a live element")
+	require.Equal(t, int(set.live), occupiedSlots(set), "after compaction every non-empty slot must hold a live element")
 
 	// No control byte may still say DELETED, whatever the accounting claims.
 	for g, ctrl := range set.groupCtrl {
@@ -231,7 +231,7 @@ func TestCompactInPlaceMatchesAFullRehash(t *testing.T) {
 				require.True(t, compacted.Equals(rehashed), "compaction and a full rehash disagree about the set's contents")
 				require.Equal(t, rehashed.Size(), compacted.Size())
 				require.Equal(t, groups, len(compacted.groupCtrl), "compaction changed the table's size")
-				require.Equal(t, rehashed.resident, compacted.resident, "the two disagree about how many slots are occupied")
+				require.Equal(t, occupiedSlots(rehashed), occupiedSlots(compacted), "the two disagree about how many slots are occupied")
 			})
 		}
 	}
@@ -346,10 +346,10 @@ func TestCompactInPlaceIsANoOpWithoutTombstones(t *testing.T) {
 			set.Add(i)
 		}
 		before := slices.Clone(set.groupCtrl)
-		resident, dead := set.resident, set.dead
+		live, dead := set.live, set.dead
 		set.compactInPlace()
 		require.Equal(t, before, set.groupCtrl, "n=%d: compaction rearranged a table that had no tombstones", n)
-		require.Equal(t, resident, set.resident, "n=%d", n)
+		require.Equal(t, live, set.live, "n=%d", n)
 		require.Equal(t, dead, set.dead, "n=%d", n)
 	}
 }

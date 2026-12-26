@@ -110,8 +110,6 @@ func (thisSet *Set3[T]) compactInPlace() {
 		}
 	}
 
-	live := thisSet.resident - thisSet.dead
-	thisSet.resident = live
 	thisSet.dead = 0
 }
 

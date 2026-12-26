@@ -15,6 +15,7 @@
 package set3
 
 import (
+	"fmt"
 	"math/bits"
 	"testing"
 	"unsafe"
@@ -491,57 +492,62 @@ func TestFindHashForGroupAndH2RejectsBadInput(t *testing.T) {
 // TestChurnDoesNotGrowTheTableWithoutBound pins the fix for a set that grew
 // while its element count stayed put.
 //
-// resident counts every slot that is not empty, tombstones included, and the
-// insert path used to grow whenever resident reached the limit. Remove can clear
-// a slot outright only when its group has an empty slot to terminate probes
-// with; in a full table it usually does not and leaves a tombstone. Add reuses
-// one only when it happens to lie on the probe path of the element being
-// inserted.
+// Remove can clear a slot outright only when its group has an empty slot to
+// terminate probes with; in a full table it usually does not and leaves a
+// tombstone. Add reuses one only when it happens to lie on the probe path of the
+// element being inserted. The insert path used to count tombstones towards the
+// limit, so replacing elements was answered by growing.
 //
 // The keys have to be ones the set has never seen. A window that cycles a
 // bounded ring gives every arriving key the home group it had before, so its
-// tombstones are reused almost perfectly and the drift never appears — which is
-// why the comparison suite's sliding-window scenario could not see this and a
-// churn-fresh scenario had to be added next to it. Measured at 262 144 uint64
-// keys over twenty window turns, before the fix: 24.94 bytes per element at 36%
-// occupancy against 16.62 at 54% after.
+// tombstones are reused almost perfectly and the drift never appears.
 //
-// One growth is allowed and expected: EmptyWithCapacity leaves the table at
-// about 98% of its limit, and a window needs free slots to keep probing short.
-// What must not happen is a second one, or a third.
+// No growth at all is allowed: EmptyWithCapacity makes room for the window, and
+// the window never holds more. The sizes cover the smallest tables, where the
+// limits round, and one where the table starts exactly at its limit.
 func TestChurnDoesNotGrowTheTableWithoutBound(t *testing.T) {
-	const window = 4096
 	const turns = 40
 	key := func(i uint64) uint64 { return i * 0x9e3779b97f4a7c15 }
+	atTheLimit := uint64(EmptyWithCapacity[uint64](4096).elementLimit)
 
-	set := EmptyWithCapacity[uint64](window)
-	for i := range uint64(window) {
-		set.Add(key(i))
+	for _, window := range []uint64{1, 9, 10, 21, 100, 4096, atTheLimit} {
+		t.Run(fmt.Sprintf("a window of %d elements keeps its table", window), func(t *testing.T) {
+			set := EmptyWithCapacity[uint64](uint32(window)) //nolint:gosec
+			for i := range window {
+				set.Add(key(i))
+			}
+			groups := len(set.groupCtrl)
+			sawTombstones := false
+
+			for i := window; i < turns*window; i++ {
+				set.Remove(key(i - window))
+				set.Add(key(i))
+				require.Equal(t, uint32(window), set.Size(), "the window changed size, so this is no longer the workload under test") //nolint:gosec
+				require.Equal(t, groups, len(set.groupCtrl), "the table grew while holding a constant number of elements")
+				sawTombstones = sawTombstones || set.dead > 0
+			}
+
+			require.Equal(t, int(set.live+set.dead), occupiedSlots(set), "the counters disagree with the table")
+			for i := (turns - 1) * window; i < turns*window; i++ {
+				require.True(t, set.Contains(key(i)), "element %d was lost", i)
+			}
+			// Without tombstones the assertions above would hold for the wrong
+			// reason. Tiny tables may well see none.
+			if window >= 4096 {
+				require.True(t, sawTombstones, "no tombstone arose, so neither did the pressure this test is about")
+			}
+		})
 	}
+}
 
-	// One window turn to let it settle out of the presized capacity.
-	for i := uint64(window); i < 2*window; i++ {
-		set.Remove(key(i - window))
-		set.Add(key(i))
+// occupiedSlots counts the slots that are not empty, tombstones included, so
+// that tests can check the counters against the table itself.
+func occupiedSlots[T comparable](set *Set3[T]) int {
+	n := 0
+	for _, ctrl := range set.groupCtrl {
+		n += set3groupSize - bits.OnesCount64(set3ctlrMatchEmpty(ctrl))
 	}
-	settled := len(set.groupCtrl)
-
-	for i := uint64(2 * window); i < turns*window; i++ {
-		set.Remove(key(i - window))
-		set.Add(key(i))
-		require.Equal(t, window, int(set.Size()), "the window changed size, so this is no longer the workload under test")
-		require.Equal(t, settled, len(set.groupCtrl),
-			"the table grew to %d groups while holding a constant %d elements; tombstone pressure is being "+
-				"answered by growing instead of by rehashing in place", len(set.groupCtrl), window)
-	}
-
-	// Without tombstones the assertion above would hold for the wrong reason:
-	// the workload has to actually produce the pressure it claims to. This also
-	// keeps the test meaningful if set3maxAvgGroupLoad is retuned, where a
-	// roomier table may never need to rehash at all.
-	require.Positive(t, set.dead, "no tombstone survived, so the pressure this test is about never arose")
-	t.Logf("%d groups throughout %d window turns, %d tombstones against %d elements",
-		settled, turns-1, set.dead, set.Size())
+	return n
 }
 
 // TestGrowthAndCompactionSplitTheirJobs checks the two decisions separately,
@@ -555,7 +561,7 @@ func TestChurnDoesNotGrowTheTableWithoutBound(t *testing.T) {
 func TestGrowthAndCompactionSplitTheirJobs(t *testing.T) {
 	fillToLimit := func(set *Set3[uint64]) uint64 {
 		var i uint64
-		for set.resident < set.elementLimit {
+		for set.live < set.elementLimit {
 			set.Add(i)
 			i++
 		}
@@ -595,10 +601,10 @@ func TestGrowthAndCompactionSplitTheirJobs(t *testing.T) {
 		}
 	})
 
-	t.Run("the threshold is what makes unconditional growth correct", func(t *testing.T) {
-		// Add grows without asking whether the pressure is tombstones, which is
-		// only sound while tombstones stay under a quarter of the limit. This
-		// is that invariant, checked after every single operation of a churn
+	t.Run("about a third of all slots stays empty", func(t *testing.T) {
+		// Add ignores tombstones when it decides whether to grow, which is only
+		// sound while they stay under an eighth of the limit: probes stop at
+		// empty slots. This checks it after every single operation of a churn
 		// that produces tombstones continuously.
 		const window = 2048
 		key := func(i uint64) uint64 { return i * 0x9e3779b97f4a7c15 }
@@ -610,7 +616,8 @@ func TestGrowthAndCompactionSplitTheirJobs(t *testing.T) {
 			set.Remove(key(i - window))
 			set.Add(key(i))
 			require.Less(t, uint64(set.dead)*growthDenominator, uint64(set.elementLimit)*(growthDenominator-growthNumerator),
-				"tombstones rose above a quarter of the limit at step %d, which makes Add's unconditional growth a guess", i)
+				"tombstones rose above an eighth of the limit at step %d, which lets the table fill up", i)
+			require.LessOrEqual(t, 8*(set.live+set.dead), 9*set.elementLimit+8, "too few empty slots at step %d", i)
 		}
 	})
 }
