@@ -29,7 +29,7 @@ stays. Both are measured in [Against the map of Go 1.28](#against-the-map-of-go-
 The code is derived from [SwissMap](https://github.com/dolthub/swiss) and it implements the "Fast, Efficient, Cache-friendly Hash Table" found in [Abseil](https://abseil.io/blog/20180927-swisstables).
 For details on the algorithm see the [CppCon 2017 talk by Matt Kulukundis](https://www.youtube.com/watch?v=ncHmEUmJZf4).
 The dependency on x86 assembler for [SSE2/SSE3](https://en.wikipedia.org/wiki/Streaming_SIMD_Extensions) instructions has been removed for portability and speed; the code runs faster without SSE and the necessary additional stack frame.
-Hashing is done by the [`hashing`](hashing) package, which picks a hash function per element type when a set is created and falls back to Go's own `hash/maphash` for types it has no specialised routine for.
+Hashing is done by the internal [`hashing`](internal/hashing) package, which picks a hash function per element type when a set is created and falls back to Go's own `hash/maphash` for types it has no specialised routine for.
 
 The name "Set3" comes from the fact that this was the 3rd attempt for an optimized datastructure/code-layout to get the best runtime performance.
 
@@ -90,7 +90,7 @@ func TestExample(t *testing.T) {
 ```text
 set3.go            the library — the Set3 type and every operation on it
 compact.go         in-place tombstone reclamation, called from Remove
-hashing/           hash function selection and the per-type hash routines
+internal/hashing/  hash function selection and the per-type hash routines
 internal/prime/    the primality search that sizes the control table
 lab/               experiments and long-running measurements (see lab/README.md)
 ```
@@ -208,7 +208,7 @@ bytes for next to nothing.
 
 #### Why the default is 4.8
 
-`set3maxAvgGroupLoad` was 6.667 — 0.83 occupancy — and that was chosen for
+`set3maxAvgGroupLoad` was 6.5 — 0.81 occupancy — and that was chosen for
 memory alone. It was retuned against measurement: five values, each with its own
 build and its own full run of the suite, 61 cells apiece.
 

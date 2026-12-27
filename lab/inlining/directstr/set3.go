@@ -15,7 +15,7 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 	"github.com/TomTonic/Set3/internal/prime"
 )
 
@@ -755,7 +755,7 @@ func (thisSet *Set3[T]) Equals(thatSet *Set3[T]) bool {
 /*
 MutableRange iterates over all elements in thisSet.
 
-Caution: If thisSet is changed during the iteration, the result is unpredictable. So if you want to add or remove elements to or from thisSet during the itration, choose [ImmutableRange].
+Caution: Do not add or remove elements while iterating, not even the current one. Unlike a map, thisSet may move its elements when one is added or removed, so the loop can skip elements, repeat them, or yield values that are not in the set. To change thisSet during the iteration, choose [Set3.ImmutableRange].
 
 Example:
 
@@ -948,7 +948,9 @@ Example:
 	set1.AddAll(set2) // set1 will now contain 1, 2, 3
 */
 func (thisSet *Set3[T]) AddAll(thatSet *Set3[T]) {
-	if thatSet == nil {
+	if thatSet == nil || thatSet == thisSet {
+		// Adding a set to itself changes nothing, but a full table would grow on
+		// the first Add and pull the slots out from under the loop below.
 		return
 	}
 	for e := range thatSet.MutableRange() {
@@ -1195,6 +1197,12 @@ Example:
 */
 func (thisSet *Set3[T]) RemoveAll(thatSet *Set3[T]) {
 	if thatSet == nil {
+		return
+	}
+	if thatSet == thisSet {
+		// Remove may move elements to reclaim tombstones, and the loop below
+		// would then miss some of them.
+		thisSet.Clear()
 		return
 	}
 	for e := range thatSet.MutableRange() {

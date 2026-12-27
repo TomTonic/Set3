@@ -22,10 +22,12 @@ groups of eight, each group guarded by a single 64-bit control word that holds
 one 7-bit hash fragment per slot, so a whole group is probed with a couple of
 integer operations and no SIMD instructions.
 
-In the lab suite it is faster than the map[T]struct{} of Go 1.27 in every
-workload, by a median of 42%, while holding 42% to 83% of the map's bytes. The
-tighter map layout planned for Go 1.28 takes most of the memory lead away; the
-README has the figures.
+In the lab suite it is faster than the map[T]struct{} of Go 1.27 in 182 of 185
+cases at twelve elements or more, by a median of 38%, and a large set created at
+its final size holds half to two thirds of the map's bytes. For sets that never
+exceed eight elements a map is usually the better choice, and the tighter map
+layout planned for Go 1.28 takes most of the memory lead away; the README has
+the figures.
 [Set3.RehashToCapacity] lets a caller trade one against the other explicitly.
 
 Start with [Empty], [EmptyWithCapacity], [From], or [FromArray]; every other
@@ -34,9 +36,8 @@ operation is a method on [Set3]. The set operations that combine two sets
 their operands untouched, while the Add and Remove methods modify the receiver
 in place.
 
-Hashing is provided by [github.com/TomTonic/Set3/hashing], which picks a hash
-function per element type when the set is created. A Set3 is not safe for
-concurrent modification.
+The hash function is chosen per element type when the set is created. A Set3 is
+not safe for concurrent modification.
 
 Floating-point elements follow set semantics rather than those of ==: every
 NaN is the same element, wherever it sits in the element — a bare float, a
@@ -58,7 +59,7 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 	"github.com/TomTonic/Set3/internal/prime"
 )
 
@@ -814,7 +815,7 @@ func (thisSet *Set3[T]) Equals(thatSet *Set3[T]) bool {
 /*
 MutableRange iterates over all elements in thisSet.
 
-Caution: If thisSet is changed during the iteration, the result is unpredictable. So if you want to add or remove elements to or from thisSet during the itration, choose [ImmutableRange].
+Caution: Do not add or remove elements while iterating, not even the current one. Unlike a map, thisSet may move its elements when one is added or removed, so the loop can skip elements, repeat them, or yield values that are not in the set. To change thisSet during the iteration, choose [Set3.ImmutableRange].
 
 Example:
 
@@ -1023,7 +1024,9 @@ Example:
 	set1.AddAll(set2) // set1 will now contain 1, 2, 3
 */
 func (thisSet *Set3[T]) AddAll(thatSet *Set3[T]) {
-	if thatSet == nil {
+	if thatSet == nil || thatSet == thisSet {
+		// Adding a set to itself changes nothing, but a full table would grow on
+		// the first Add and pull the slots out from under the loop below.
 		return
 	}
 	for e := range thatSet.MutableRange() {
@@ -1286,6 +1289,12 @@ Example:
 */
 func (thisSet *Set3[T]) RemoveAll(thatSet *Set3[T]) {
 	if thatSet == nil {
+		return
+	}
+	if thatSet == thisSet {
+		// Remove may move elements to reclaim tombstones, and the loop below
+		// would then miss some of them.
+		thisSet.Clear()
 		return
 	}
 	for e := range thatSet.MutableRange() {

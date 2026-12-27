@@ -20,7 +20,7 @@ import (
 	"hash/maphash"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // Candidates for strings longer than 48 bytes. Up to there both compute what

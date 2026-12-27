@@ -3,7 +3,7 @@
 // Package hashalt collects hash functions that Set3 does not use.
 //
 // Every function here was a candidate for the production dispatch in
-// [github.com/TomTonic/Set3/hashing] and lost, has not been evaluated yet, or
+// [github.com/TomTonic/Set3/internal/hashing] and lost, has not been evaluated yet, or
 // was superseded and is kept as the baseline its replacement is measured
 // against. They are kept so that the choice stays reviewable: hashquality
 // re-runs the distribution and ranking comparisons against them, hashperf

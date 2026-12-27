@@ -30,7 +30,7 @@ package directstr
 import (
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // labHash calls the string routine by name. noescape is the one copied along

@@ -25,7 +25,7 @@
 //
 // Run it with:
 //
-//	go test -tags set3lab -run TestRtcompare_WordPathVsChain -v ./hashing
+//	go test -tags set3lab -run TestRtcompare_WordPathVsChain -v ./internal/hashing
 package hashing
 
 import (

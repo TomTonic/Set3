@@ -19,7 +19,7 @@ package threecall
 import (
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // labHash reproduces the hash call Set3 made while it hashed through

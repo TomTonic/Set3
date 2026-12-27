@@ -644,6 +644,38 @@ func TestSet3RemoveAll(t *testing.T) {
 	assert.True(t, set1.Equals(empty), "set1 and empty shall be equal")
 }
 
+// TestSetCombinedWithItself verifies that a set can be passed to its own
+// methods: removing it from itself empties it, and adding it to itself changes
+// nothing.
+//
+// Programs do this without noticing, when two variables hold the same set. It
+// is delicate in AddAll and RemoveAll, because they read the set while changing
+// it, and a change may move elements or replace the whole table.
+//
+// It fills sets to the last free place, where the next Add grows the table, and
+// large enough that removing elements reclaims tombstones on the way. Then it
+// checks both methods against the elements that were put in.
+func TestSetCombinedWithItself(t *testing.T) {
+	for _, capacity := range []uint32{1, 14, 100, 1000, 10000} {
+		for seed := range uint64(20) {
+			full := EmptyWithCapacity[uint64](capacity)
+			for i := range uint64(full.elementLimit) {
+				full.Add(i*7919 + seed + 1)
+			}
+
+			added := full.Clone()
+			added.AddAll(added)
+			assert.True(t, added.Equals(full), "AddAll(self) must change nothing, capacity %d", capacity)
+
+			removed := full.Clone()
+			removed.RemoveAll(removed)
+			assert.Empty(t, removed.ToArray(), "RemoveAll(self) must empty the set, capacity %d", capacity)
+			removed.Add(5)
+			assert.Equal(t, []uint64{5}, removed.ToArray(), "the emptied set must stay usable")
+		}
+	}
+}
+
 func TestSet3RemoveAllFromArray(t *testing.T) {
 	set1 := FromArray([]int{1, 2, 3, 4, 5, 6})
 	set3 := FromArray([]int{1, 2, 3, 4})

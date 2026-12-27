@@ -8,7 +8,7 @@ import (
 	"math/bits"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // Hashkey holds four random 64-bit keys initialized at process startup.

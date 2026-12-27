@@ -20,7 +20,7 @@ import (
 	"simd/archsimd"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // SIMDString returns StringSIMD, or nil where it was not built or cannot run.

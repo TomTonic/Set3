@@ -5,7 +5,7 @@ package hashperf
 import (
 	"testing"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 	"github.com/TomTonic/Set3/lab/hashalt"
 	"github.com/TomTonic/Set3/lab/measure"
 	"github.com/TomTonic/rtcompare"

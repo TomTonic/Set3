@@ -29,7 +29,7 @@ import (
 	"hash/maphash"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // longerThan is the length above which a string goes to hash/maphash. In

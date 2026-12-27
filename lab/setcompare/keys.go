@@ -20,7 +20,7 @@ import (
 	"math/bits"
 	"reflect"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // The key types the suite runs. They are not four flavours of the same

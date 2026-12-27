@@ -20,7 +20,7 @@ import (
 	"math/bits"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // Candidates that were to replace the library's string hash, StringChained, each

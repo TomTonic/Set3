@@ -18,7 +18,7 @@ import (
 	"math/bits"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // In-place compaction: reclaiming tombstoned slots without allocating.

@@ -22,7 +22,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 	"github.com/TomTonic/Set3/lab/hashalt"
 	"github.com/TomTonic/Set3/lab/inlining/forkstr"
 	"github.com/TomTonic/Set3/lab/measure"
