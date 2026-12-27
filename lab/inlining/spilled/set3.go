@@ -960,7 +960,9 @@ Example:
 	set1.AddAll(set2) // set1 will now contain 1, 2, 3
 */
 func (thisSet *Set3[T]) AddAll(thatSet *Set3[T]) {
-	if thatSet == nil {
+	if thatSet == nil || thatSet == thisSet {
+		// Adding a set to itself changes nothing, but a full table would grow on
+		// the first Add and pull the slots out from under the loop below.
 		return
 	}
 	for e := range thatSet.MutableRange() {
@@ -1213,6 +1215,12 @@ Example:
 */
 func (thisSet *Set3[T]) RemoveAll(thatSet *Set3[T]) {
 	if thatSet == nil {
+		return
+	}
+	if thatSet == thisSet {
+		// Remove may move elements to reclaim tombstones, and the loop below
+		// would then miss some of them.
+		thisSet.Clear()
 		return
 	}
 	for e := range thatSet.MutableRange() {
