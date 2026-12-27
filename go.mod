@@ -3,9 +3,9 @@ module github.com/TomTonic/Set3
 go 1.27.5
 
 require (
-	github.com/TomTonic/rtcompare v0.8.2
+	github.com/TomTonic/rtcompare v0.8.3
 	github.com/stretchr/testify v1.12.1
-	gonum.org/v1/gonum v0.17.0
+	gonum.org/v1/gonum v0.18.0
 )
 
 require (
