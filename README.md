@@ -10,16 +10,20 @@
 Set3 is a high-performance, native Golang set implementation built on the Abseil "Swiss table" layout rather than on
 `map[type]struct{}`, the standard foundation for most Go set implementations.
 
-Out of the box it holds 42% of the native map's bytes for `uint64` keys and is faster in all 131 measured cases — by a
-median of 42%, and by 48% to 74% on iteration. It is smaller and faster at the same time, which is possible because the
-two containers sit at different operating points: Set3 fills its table to 60% where the native map stops near 47%, and
-its slot costs 9 bytes where the map's costs 17. Unlike a map, Set3 lets you move that operating point with
+Out of the box it is faster than the native map in 182 of the 185 cases measured at twelve elements or more — by a
+median of 38%, and by 43% to 75% on iteration — and from a thousand elements up a set created at its final size holds half of
+the map's bytes for `uint64` keys and about two thirds for strings. It is smaller and faster at the same time because its slot costs 9 bytes
+where the map's costs 17. Unlike a map, Set3 also lets you choose how full the table is, with
 `RehashToCapacity(newCapacity)` — a lookup-bound set can trade memory back for a few more percent. The
-[Performance](#performance) section shows the whole curve, one workload at a time, each number with its confidence
-interval and the machine's own noise floor beside it.
+[Performance](#performance) section shows all of it, one workload at a time, each number with its confidence interval
+and the machine's own noise floor beside it.
 
-The memory lead will shrink. Go 1.28 is planned to pack the map's slots more tightly, which brings the 42% to 75% for a
-set created at its final size and leaves a set that has grown or churned level with the map or above it. The speed lead
+There is one range where the map is the better choice: [sets that never hold more than eight
+elements](#very-small-sets). The map keeps those in a single group, which is smaller than any table Set3 creates and
+faster to fill.
+
+The memory lead will mostly go. Go 1.28 is planned to pack the map's slots more tightly. Against that layout Set3 needs
+7% to 9% less for a large set created at its final size, and 12% to 15% more for one that grew from empty. The speed lead
 stays. Both are measured in [Against the map of Go 1.28](#against-the-map-of-go-128).
 
 The code is derived from [SwissMap](https://github.com/dolthub/swiss) and it implements the "Fast, Efficient, Cache-friendly Hash Table" found in [Abseil](https://abseil.io/blog/20180927-swisstables).
@@ -106,18 +110,18 @@ lives there and how to run each suite for real.
 ## Performance
 
 Set3 is measured against `map[T]struct{}` by the suite in
-[`lab/setcompare`](lab/setcompare): thirteen workloads, four key types —
-`uint64`, `int`, `string` and a struct of three `uint64` — and set sizes from a thousand elements to two
-million by default, or to eight million with `SET3_CMP_HUGE=1`. Eight of the
-workloads are shaped after something a program actually does with a set: a
-membership filter on a request path, a deduplicator over a skewed event stream,
-a sliding dedup window with an expiry, the same window over keys it has never
-seen before, a live index under churn, the visited set of a graph traversal, an
-inverted-index intersection, and a flush that walks every element. Three isolate
-one cost each, because a realistic workload that mixes four costs cannot tell
-you which of them moved. The last two repeat the membership workloads with Set3
-rehashed to the native map's occupancy, so that the space/time trade is held
-fixed and the layouts are compared on their own.
+[`lab/setcompare`](lab/setcompare): fourteen workloads, four key types —
+`uint64`, `int`, `string` and a struct of three `uint64` — and set sizes from five elements to 2.25
+million, or to nine million with `SET3_CMP_HUGE=1`. The sizes are deliberately not powers of two: there
+the native map is always at its emptiest, which flatters Set3's memory figures.
+
+What is measured where follows from how programs use sets. In a survey of 4,500 sets in twenty Go projects, a
+fifth deduplicate within one loop, a sixth are built and then probed like one side of a join, a sixth hold
+constants and are only looked up, a quarter are filled and handed on, and six in ten hold strings. So the join,
+the deduplicator, the growing build and two lookup filters run for integers, strings and structs at
+every size. Presized builds, iteration, intersection, a graph traversal, and the two lookups repeated with Set3
+rehashed to the map's occupancy run at three or four sizes. Only one set in fifteen both inserts and
+removes, so the three workloads that keep replacing elements are treated as an edge case and run at two sizes.
 
 Every number comes with the evidence for it. The suite runs the full
 [rtcompare](https://github.com/TomTonic/rtcompare/blob/main/HOWTO.md) protocol:
@@ -139,7 +143,7 @@ go run  -tags set3lab ./lab/cmd/setchart -in lab/results/setcompare
 ```
 
 The measurement runs every cell in six separate processes and pools them; on
-the M1 Pro the figures below come from, that took six hours and twenty minutes.
+the M1 Pro the figures below come from, that took nine and a half hours.
 Drawing takes an instant. It writes
 `lab/results/setcompare/` as CSV, with a `run.txt` naming the machine and the
 configuration, and the chart tool turns those into the SVGs below. See
@@ -150,10 +154,9 @@ and the `note` column record the noise floor, the cells that drifted, and the
 rate at which the setup reported a difference between two runs of *identical*
 code. Each process estimates that rate from ten A/A runs, so one process
 reporting 30% is what chance alone produces now and then; read the rate across
-the whole run instead. In the run below, 65 of 786 process
-results were flagged — 8%, which is about what chance predicts. A run where that share is well above 10%
-was taken on a machine that was not holding still, and its magnitudes should
-not be quoted.
+the whole run instead. In the run below, 112 of 1,200 process results were flagged — 9%, which is about what chance
+predicts. A run where that share is well above 10% was taken on a machine that was not holding still, and its
+magnitudes should not be quoted.
 
 ### Set3 is a curve; a map is a point
 
@@ -164,48 +167,43 @@ occupancy that produced it.
 
 ![Set3's space/time curve, uint64 keys](lab/results/setcompare/loadcurve-uint64.svg)
 
-Read at 16 384 `uint64` elements, 30% hit rate:
+Read at 7,400 `uint64` elements, 30% hit rate:
 
 | operating point | bytes/element | ns/lookup | vs. the map |
 | --- | --- | --- | --- |
-| `map[uint64]struct{}` | 36.1 | 14.09 | — |
-| Set3 at 0.59 load — **as shipped** | 15.3 | 9.57 | **+32.4%** |
-| Set3 at 0.50 load | 18.0 | 8.76 | **+37.8%** |
-| Set3 at 0.41 load | 22.0 | 8.28 | **+41.3%** |
-| Set3 at 0.34 load | 26.5 | 8.14 | **+42.5%** |
-| Set3 at 0.29 load | 31.5 | 8.17 | +42.2% |
-| Set3 at 0.24 load | 38.0 | 8.11 | +42.9% |
+| `map[uint64]struct{}` | 39.9 | 12.92 | — |
+| Set3 at 0.55 load — **as shipped** | 16.2 | 9.34 | **+28.1%** |
+| Set3 at 0.48 load | 18.8 | 8.49 | **+34.8%** |
+| Set3 at 0.40 load | 22.4 | 8.20 | **+37.1%** |
+| Set3 at 0.34 load | 26.2 | 7.89 | **+39.0%** |
+| Set3 at 0.28 load | 32.5 | 7.83 | +39.2% |
+| Set3 at 0.23 load | 38.8 | 7.74 | +39.8% |
 
-The curve has no right-hand half, and that is deliberate: `set3maxAvgGroupLoad`
+The curve stops on the left at the default, and that is deliberate: `set3maxAvgGroupLoad`
 is 4.8 elements per group of eight, so 0.60 is the highest average occupancy any
-table reaches. The default *is* the right-hand end.
+table reaches.
 
 Three things follow, and none of them is visible in a single-number comparison.
 
-**The default sits inside the shaded region.** As shipped, Set3 is 32% faster
-on this workload while holding 42% of the map's bytes. Both axes at once, with
-no tuning and no call to `RehashToCapacity`.
+**The default sits inside the shaded region**, for every key type and size on these charts. How far inside depends on
+where the size falls for the map. At 7,400 elements the map is 43% full and Set3 holds 41% of its bytes; at 50,000 the
+map is 72% full, about as full as it gets, and Set3 still holds only 64% of its bytes and is 56% faster.
 
-**One step left is cheap, and the last ones are not.** Going from 0.59 to 0.50
-costs 2.8 bytes per element and buys 5.3 percentage points; going on to 0.41
-costs four more and buys 3.5. From there to 0.24 costs another sixteen bytes —
-putting Set3 *above* the map's 36.1 — and buys 1.6 more. The knee is around
-0.41: +41.3% at 61% of the map's memory.
+**One step is cheap, and the later ones are not.** Going from 0.55 to 0.48
+costs 2.6 bytes per element and buys 6.7 percentage points; going on to 0.40
+costs 3.6 more and buys 2.3. From there to 0.23 costs another sixteen bytes and
+buys 2.7.
 
-**Past the knee it can reverse.** At two million elements the curve turns back
-up, because by then the table stops fitting where it did. For `uint64` a lookup
-costs 12.63 ns at 0.42 occupancy and 14.06 ns at 0.24 — +50.1% against the map
-falling to +45.0%; for `struct3x64` keys the best point is +50.2% at 0.51,
-falling to +41.4%. Those intervals are four to eight points wide, so where
-exactly the peak sits is approximate; for `string` keys they are wider still and
-the turn is not established. The optimum occupancy is a function of your working
-set, which is exactly why the knob exists and why the chart is a curve rather
-than a recommendation.
+**Past the knee it can reverse.** At 2.25 million elements the curve turns back
+up, because the larger table no longer fits where the smaller one did. For `uint64` a lookup
+costs 12.51 ns at 0.51 occupancy and 14.09 ns at 0.24 — +50.9% against the map
+falling to +45.0%; for `struct3x64` keys the best point is +52.0%, also at 0.51,
+falling to +41.2%. For `string` keys the intervals are up to twelve points wide and the turn is not established.
 
 So the actionable advice is short: **leave it alone.** The default is a good
 operating point on both axes. If a profile says a particular set is
-lookup-bound and you have the memory, one `RehashToCapacity` to about 0.50 is
-worth a few percent, and one to about 0.40 a few more; below that you are paying
+lookup-bound and you have the memory, one `RehashToCapacity` to about 0.50 — a
+capacity 1.2 times the number of elements — is worth two to seven points; below that you are paying
 bytes for next to nothing.
 
 #### Why the default is 4.8
@@ -218,8 +216,7 @@ That retuning is a record of the decision, not a current measurement. It was
 made in September 2026 on a 24-core x86 machine under Linux, with the earlier
 hasher and with rtcompare in a single process, and it has not been repeated
 with the method behind the rest of this section; ten hours of five builds
-would be needed to do so. The current run does confirm the property 4.8 was
-chosen for: at 4.8, no cell of the suite loses.
+would be needed to do so.
 
 | `set3maxAvgGroupLoad` | occupancy | `uint64` B/elem | vs. map | `lookup-hit30`, 6 cells | worst cell in the suite |
 | --- | --- | --- | --- | --- | --- |
@@ -252,53 +249,51 @@ membership workloads with it rehashed to the map's.
 
 ![Set3 vs map[uint64]struct{}](lab/results/setcompare/speedup-uint64.svg)
 
-All 131 cells cleared both zero and this machine's noise floor, and every one of
-them is a win. The median is 42% over the 119 cells of the table below; the
-other twelve are `int` keys, which take the same path as `uint64` and would only
-count it twice. An `int` set was measured in three workloads to check that:
-+29 … +46% on `lookup-hit30`, +53 … +54% on `build-growing` and +63 … +65% on
-`sliding-window`.
+Of the 200 cells, 185 are at twelve elements or more, and Set3 wins 182 of them. The median is +38%. The other three:
+
+- `churn-fresh` with struct keys at 1,100 elements loses clearly, −28.4% [−29.5%, −27.3%]. See
+  [what reclaiming costs](#tombstones-and-the-churn-that-finds-them).
+- `build-growing` with strings at 50,000 elements is unresolved, −5.9% [−16.8%, +5.0%]. Set3 grows at 47,524 elements
+  and has just paid for it at that size, while the map is about to and has not yet.
+- `lookup-hit95` with strings at 45 elements is unresolved, +8.6% [−0.1%, +17.4%].
+
+The table covers those 185 cells except `int`, which takes the same path as `uint64`: it was measured in two workloads
+to check that, and gave +38 … +52% on `join` and +29 … +48% on `lookup-hit30`. The remaining fifteen cells are at five
+elements and have [a section of their own](#very-small-sets).
 
 | Workload | `uint64` | `string` | `struct3x64` |
 | --- | --- | --- | --- |
-| `iterate` | +59 … +74% | +48 … +66% | +60 … +73% |
-| `build-presized` | +42 … +74% | +33 … +68% | +46 … +75% |
-| `sliding-window` | +62 … +64% | +48 … +53% | — |
-| `churn-fresh` | +61 … +64% | — | +24 … +60% |
-| `intersect` | +50 … +67% | +30 … +50% | — |
-| `build-growing` | +52 … +54% | +29 … +35% | — |
-| `mixed-index` | +34 … +51% | +14 … +34% | — |
-| `graph-visited` | +32 … +47% | — | — |
-| `lookup-hit30` | +29 … +50% | +10 … +27% | +26 … +51% |
-| `lookup-hit30-eqload` | +36 … +48% | +15 … +29% | +34 … +48% |
-| `lookup-hit95` | +33 … +41% | — | +35 … +48% |
-| `lookup-hit95-eqload` | +32 … +45% | — | +24 … +43% |
-| `dedup-stream` | +37 … +42% | +9 … +18% | +32 … +37% |
+| `join` | +38 … +64% | +17 … +42% | +32 … +57% |
+| `dedup-stream` | +33 … +47% | +11 … +34% | +32 … +44% |
+| `build-growing` | +35 … +55% | −6 … +49% | +21 … +52% |
+| `lookup-hit30` | +28 … +56% | +7 … +38% | +24 … +51% |
+| `lookup-hit95` | +26 … +47% | +9 … +25% | +33 … +45% |
+| `build-presized` | +18 … +52% | +11 … +60% | +22 … +72% |
+| `iterate` | +54 … +75% | +43 … +70% | +55 … +75% |
+| `intersect` | +56% | +26 … +40% | — |
+| `graph-visited` | +27 … +45% | — | — |
+| `lookup-hit30-eqload` | +38 … +48% | +16 … +22% | +34 … +50% |
+| `lookup-hit95-eqload` | +33 … +40% | +16 … +24% | — |
+| `mixed-index` | +43 … +54% | +30 … +34% | — |
+| `sliding-window` | +41 … +43% | +21 … +51% | — |
+| `churn-fresh` | +33 … +43% | — | −28 … +57% |
 
 Iteration is the most durable difference: Set3 scans its groups linearly, the
-native map walks buckets from a randomised start, and at two million `uint64`
-elements that is 3.19 ns against 8.12 ns per element. Building a presized set of
-two million is 11.66 ns against 45.39 ns per element — most of which is not
-hashing but touching under half as much memory.
+native map walks its buckets from a randomised start, and at 335,000 `uint64`
+elements that is 3.18 ns against 6.93 ns per element. Building a presized set of
+that size takes 6.57 ns against 13.91 ns per element.
 
 The two `-eqload` rows hold the space/time trade fixed and ask what is left when
-the operating point is removed from the comparison: the answer is most of it.
-At the map's own occupancy Set3 is +36 … +48% faster on `lookup-hit30` with
+the operating point is removed from the comparison: the answer is all of it.
+At the map's own occupancy Set3 is +38 … +48% faster on `lookup-hit30` with
 `uint64` keys. The default's denser table gives some of that back on this
-miss-heavy workload — 6.1 points at 16 384 elements, 7.2 at 262 144 and 1.3 at
-two million; at a thousand the default is the faster of the two. On the hit-heavy
-`lookup-hit95` the two rows are within about five points of each other in either
-direction, except for `struct3x64` at two million, where the roomier table is
-13 points behind and the interval is 14 points wide. That is the curve above
-seen from the other side: the default trades a few points of lookup speed for
-less than half the memory, and mostly where lookups miss.
+miss-heavy workload where the map happens to be emptier: 9.7 points at 7,400 elements,
+2.3 at 1,100 and 1.2 at 2.25 million.
 
-String keys remain Set3's weakest case, though no longer a losing one. The
-narrowest wins are `dedup-stream` at two million strings, +9.4% [+8.3%, +10.4%],
-and `lookup-hit30` at 16 384, +9.6% [+9.0%, +10.2%]. `dedup-stream` is
-`Contains`-then-`Add` over a skewed stream, so it pays the hash twice per event
-against a map that pays it once and reuses the lookup's position; a string hash
-is expensive enough for that to show.
+String keys are Set3's weakest case. The narrowest wins at twelve elements or more are `lookup-hit30` at
+7,400 strings, +7.4% [+5.6%, +9.2%], and at 300, +8.6% [+5.0%, +12.1%]. `dedup-stream` drops to
++10.8% [+7.6%, +14.0%] at 2.25 million strings: it is `Contains`-then-`Add` over a skewed stream, so a new key is
+hashed twice.
 
 ![Set3 vs map[string]struct{}](lab/results/setcompare/speedup-string.svg)
 
@@ -401,6 +396,26 @@ all.
 
 ![Set3 vs map[struct]struct{}](lab/results/setcompare/speedup-struct3x64.svg)
 
+#### Very small sets
+
+Up to eight elements the native map is a single group of eight slots with no table around it. Set3 starts with three
+groups, room for 14 elements, so that the many sets that grow a little further do not have to grow at once. At five
+elements that start is what is being measured:
+
+| Workload, 5 elements | `uint64` | `string` | `struct3x64` |
+| --- | --- | --- | --- |
+| `build-growing` | −28% | −63% | −71% |
+| `dedup-stream` | −12% | +13% | +11% |
+| `join` | −10% | +16% | +23% |
+| `lookup-hit30` | −11% | +7% | +29% |
+| `lookup-hit95` | +29% | +52% | +28% |
+| bytes kept, created with `Empty` | 312 against 192 | 504 against 256 | 696 against 336 |
+
+The gap closes as soon as the map needs more than one group. At twelve elements Set3 is
+ahead in every workload, by +49 … +55% on `build-growing`. If a program keeps very many sets
+that never exceed eight elements, a map is the better container for them. For a set that is created, used and dropped
+within one function the bytes matter less, because both containers then live on the stack.
+
 ### What it costs
 
 The percentages say who won. These say what it cost, which is what decides
@@ -410,96 +425,91 @@ whether a percentage is worth anything. Both axes are logarithmic.
 
 ### Memory
 
-Set3 holds between 42% and 83% of the native map's bytes, depending on the key
-type and on how the container was filled. This is measured as heap still live
+Memory is measured as heap still live
 after a full collection with the container reachable — not as anything either
 container reports about itself — and the measurement is calibrated against a
-`[]uint64` of known size on every run.
+`[]uint64` of known size on every run. It is taken at 75 sizes, about four per doubling, because the answer depends on
+where a size falls between two growths.
 
 ![Retained memory per element, uint64 keys](lab/results/setcompare/memory-uint64.svg)
 
-At two million elements:
+Set3's bytes as a multiple of the map's, averaged over the sizes from 1,000 elements up, with the smaller
+sizes from five elements in brackets:
 
 | Fill history | `uint64` | `string` | `struct3x64` |
 | --- | --- | --- | --- |
-| created at the right capacity | **0.42×** | **0.53×** | **0.52×** |
-| grown from empty | **0.54×** | **0.70×** | **0.68×** |
-| filled, then half removed | **0.42×** | **0.53×** | **0.52×** |
-| a window after 4× its size in churn | **0.62×** | **0.80×** | **0.78×** |
+| created at the right capacity | **0.51×** (0.65×) | **0.64×** (0.81×) | **0.62×** (0.85×) |
+| grown from empty | **0.62×** (0.74×) | **0.79×** (0.94×) | **0.77×** (0.99×) |
+| filled, then half removed | **0.51×** (0.65×) | **0.64×** (0.81×) | **0.62×** (0.85×) |
+| a window after 4× its size in churn | **0.41×** (0.54×) | **0.52×** (0.68×) | **0.44×** (0.62×) |
 
-In absolute terms the first row is 15.0 B/element against the map's 36.1 for
-`uint64`, 28.3 against 53.3 for `string`, and 41.7 against 80.1 for
+In absolute terms the first row is 15.6 B/element against the map's 30.8 for
+`uint64`, 29.2 against 45.5 for `string`, and 42.4 against 68.4 for
 `struct3x64`.
 
-Two mechanisms account for all of the difference on Go 1.27, and both are
-properties of the Go runtime rather than of anyone's benchmark:
+These are averages over a sawtooth. From 1,000 elements up a `uint64` set never holds more than the map, however it was
+filled. A set of strings or structs that grew from empty does at 5 of the 44 sizes, by up to 24%, where Set3 has just
+grown and the map is about to.
 
-1. **A `struct{}` value is not free.** The native map's slot is a struct of key
-   and element, and Go pads a struct whose last field is zero-sized so that a
-   pointer one past the end cannot escape the object. `struct{uint64; struct{}}`
-   therefore occupies 16 bytes — exactly as much as `struct{uint64; uint64}`,
-   which is why a `map[uint64]struct{}` and a `map[uint64]uint64` measure
-   identically here. With eight control bytes per group of eight slots, the
-   native map pays 17 bytes per slot. Set3 stores the keys themselves in a
-   `[8]T` array with one 64-bit control word beside it, and pays 9.
-2. **The occupancy differs.** At 17 bytes per slot, 36.1 bytes per element works
-   out to 2.12 slots per element, so the map runs about 47% full. Set3 runs to
-   its limit of 4.8 slots in 8, which is 60%.
+Nearly all of the difference on Go 1.27 comes from one property of the Go runtime: **a `struct{}` value is not free.**
+The native map's slot is a struct of key and element, and Go pads a struct whose last field is zero-sized so that a
+pointer one past the end cannot escape the object. `struct{uint64; struct{}}`
+therefore occupies 16 bytes — exactly as much as `struct{uint64; uint64}`,
+which is why a `map[uint64]struct{}` and a `map[uint64]uint64` measure
+identically here. With eight control bytes per group of eight slots, the
+native map pays 17 bytes per slot. Set3 stores the keys themselves in a
+`[8]T` array with one 64-bit control word beside it, and pays 9.
 
-Nine bytes per slot at 60% against seventeen at 47% is the whole of it: 15.0
-against 36.1. Note what that is *not*: it is not waste on either side. A lower
-load factor buys shorter probe sequences, and the native map spends memory on
-exactly that — which is what
-[the curve above](#set3-is-a-curve-a-map-is-a-point) is measuring. The two
-mechanisms are separable: the padded slot is worth a factor of about 1.9
-whatever the occupancy, so at an identical load factor Set3 would hold roughly
-53% of the bytes. Only the remaining 11 points are the tuning.
+Occupancy matters less than it seems. The map doubles its table, so between two growths it runs from about 42% to about
+72% full. A presized Set3 stays between 51% and 60% from 1,000 elements up, and just under 60% at the large
+sizes. Averaged over the sizes the two are nearly level; at a power of two, where such comparisons are usually made, the map is at its emptiest and Set3
+appears to hold only 42% of its bytes.
 
-The `grown` row is one growth's worth of headroom: a table that arrives at two
-million elements by doubling its way up lands wherever the last growth put it,
-which averages out to 0.54 rather than 0.42. `EmptyWithCapacity`,
+The `grown` row includes the headroom of the last growth: a table that grows by half each time lands wherever that
+growth put it. `EmptyWithCapacity`,
 `RehashToCapacity` and `FromArray` exist to skip that, and the first two size
 the table so that the requested count lands exactly at the default load factor.
 
 #### Against the map of Go 1.28
 
-The first of those two mechanisms is about to go. Go 1.28 is planned, as of
+That padding is about to go. Go 1.28 is planned, as of
 December 2026, to store the keys of a group side by side and the elements behind
 them, so that a `struct{}` value is padded once per group and not once per slot.
 A `uint64` slot then costs 10 bytes instead of 17. Go 1.27 can already build
 that layout with `GOEXPERIMENT=mapsplitgroup`, so it was measured the same way,
-over 68 cells of seven workloads. This is the new map layout in today's
+over 148 cells of seven workloads. This is the new map layout in today's
 toolchain, not Go 1.28, which changes other things as well.
 
-Set3's bytes as a multiple of the map's, at two million elements:
+Set3's bytes as a multiple of the map's, averaged from 1,000 elements up, with the smaller sizes in brackets:
 
 | Fill history | `uint64` | `string` | `struct3x64` |
 | --- | --- | --- | --- |
-| created at the right capacity | **0.75×** | **0.76×** | **0.78×** |
-| grown from empty | 0.98× | 0.99× | 1.02× |
-| filled, then half removed | **0.75×** | **0.76×** | **0.78×** |
-| a window after 4× its size in churn | 1.12× | 1.14× | 1.17× |
+| created at the right capacity | **0.91×** (1.09×) | **0.92×** (1.11×) | **0.93×** (1.16×) |
+| grown from empty | 1.12× (1.24×) | 1.12× (1.27×) | 1.15× (1.34×) |
+| filled, then half removed | **0.91×** (1.09×) | **0.92×** (1.11×) | **0.93×** (1.16×) |
+| a window after 4× its size in churn | **0.74×** (0.92×) | **0.74×** (0.92×) | **0.66×** (0.85×) |
 
-What is left of the memory lead is the occupancy, and only a set that knows its
-size keeps it. A set grown from empty is level with that map, and one that has
-gone through a long churn is 12% to 17% larger; at other sizes the worst case is
-25%. `EmptyWithCapacity` and `RehashToCapacity` matter more there than today.
+What is left is a small lead for large sets that know their size, and a clear one for sets that keep replacing
+elements. A set grown from empty is larger than that map on average, by up to 80% at the worst size above 1,000 elements,
+and at five to seven elements it is 2.4 to 2.7 times as large. `EmptyWithCapacity` and `RehashToCapacity` matter more
+there than today.
 
-The speed lead mostly stays. Set3 is faster in all 68 cells, by a median of 43%
-where the same cells give 48% against today's map:
+The speed lead mostly stays. Over all 148 cells the median is +35%, where the same cells give +37% against today's map.
+At twelve elements or more Set3 wins 131 of 133:
 
 | Workload | `uint64` | `string` | `struct3x64` |
 | --- | --- | --- | --- |
-| `iterate` | +59 … +73% | +47 … +68% | +59 … +73% |
-| `build-presized` | +34 … +70% | +27 … +68% | +45 … +75% |
-| `sliding-window` | +57 … +65% | +49 … +52% | — |
-| `build-growing` | +44 … +50% | +20 … +31% | — |
-| `mixed-index` | +30 … +44% | +17 … +35% | — |
-| `lookup-hit30` | +25 … +43% | +10 … +26% | +26 … +44% |
-| `lookup-hit95` | +28 … +37% | — | +33 … +43% |
+| `join` | +38 … +64% | +17 … +42% | +31 … +56% |
+| `dedup-stream` | +29 … +45% | +3 … +34% | +32 … +39% |
+| `build-growing` | +30 … +52% | −14 … +44% | +10 … +48% |
+| `lookup-hit30` | +26 … +55% | +9 … +39% | +22 … +50% |
+| `lookup-hit95` | +21 … +47% | +7 … +26% | +28 … +43% |
+| `iterate` | +54 … +76% | +43 … +70% | +54 … +75% |
+| `sliding-window` | +35 … +39% | +21 … +47% | — |
 
-The map gains most where the tables are large, because it then touches less
-memory. The raw results are in
+The loss is `build-growing` at 50,000 strings again, −13.8% [−26.6%, −1.0%]; `lookup-hit95` at twelve strings is
+unresolved. At five elements the picture is that of [today's map](#very-small-sets), except that filling `uint64` falls
+to −66%. In this run 11% of the process results were flagged, slightly more than chance predicts. The raw results are in
 [`lab/results/setcompare-mapsplitgroup`](lab/results/setcompare-mapsplitgroup).
 
 #### Tombstones, and the churn that finds them
@@ -512,32 +522,24 @@ constant number of elements. `Add` therefore grows the table for live elements
 only, and `Remove` keeps the tombstones few. `Add` reuses a tombstone only
 when one happens to lie on the probe path of the element being inserted.
 
-Whether that drifts depends entirely on where the new keys come from, and the
-difference is stark enough that a suite can measure one and miss the other.
-Measured at a constant 262 144 `uint64` elements, with and without the in-place
-compaction described below:
-
-| key source | window turns | without compaction | with it |
-| --- | --- | --- | --- |
-| a ring of `2n` keys cycled through | 400 | 22.50 B/element, 40% full | 22.50 B/element, 40% full |
-| fresh keys, never repeating | 20 | 33.76 B/element, 27% full | 22.50 B/element, 40% full |
-| fresh keys, never repeating | 400 | 50.65 B/element, 18% full | 22.50 B/element, 40% full |
-
-A re-inserted key hashes to the home group it had before and very often lands on
-its own tombstone, so a cyclic window reuses tombstones almost perfectly and
-never drifts at all. A cache, a work queue, or a deduplicator over a live stream
+Whether tombstones pile up depends on where the new keys come from. A re-inserted key hashes to the home group it had
+before and very often lands on its own tombstone, so a window that cycles through a bounded ring of keys reuses them
+almost perfectly. A cache, a work queue, or a deduplicator over a live stream
 sees keys it has never seen, each probing from a fresh home group, and those
-reuse a tombstone only by luck. Without compaction that table grew from 81 929
-groups to 122 921 to 184 409 over the run and had not stopped; with it, it
-settles after one growth and stays there for as long as the workload runs.
+reuse a tombstone only by luck. Before Set3 reclaimed tombstones, such a window over 262 144 `uint64` elements grew its
+table from 81 929 groups to 184 409 over 400 turns and had not stopped.
 
-This is why the suite now has two churn scenarios rather than one.
-`sliding-window` cycles a bounded ring and measures the first row above — it
-could not have shown this defect at any size or duration. `churn-fresh` is the
-same fixed-size window over keys the container has never seen, and it is the row
-that decides whether tombstones are reused or merely accumulate. Both now report
-0.000 B/op in steady state, which is the point: the growth is gone, not merely
-amortised.
+Now neither grows. A set created for 262 144 elements keeps its 54 617 groups, 15.0 bytes per element at 60% occupancy,
+after 400 turns with recycled keys and after 400 turns with fresh ones. The suite has a scenario for each,
+`sliding-window` and `churn-fresh`, and Set3 allocates nothing in either.
+
+That memory is paid for in time, because a table that stays small has to be reclaimed more often. Replacing one element
+costs 36.9 ns at 1,100 `uint64` elements; the previous rule, which let the table grow by half, took 20.7 ns
+at 1,000. Set3 is still 33% to 43% faster than the map there. With struct keys it is not
+always: at 1,100 elements a replacement costs 48.6 ns against the map's 37.9, the one clear loss at twelve elements
+or more. A set that spends its life replacing elements is better off with spare capacity: created with
+`EmptyWithCapacity` for a quarter more elements than it holds, the same set needs 34.3 ns per replacement, and for half
+more 28.0 ns (rtcompare, six processes; 29% and 42% faster than without).
 
 The reclamation is `compactInPlace` in [compact.go](compact.go), Abseil's
 `drop_deletes_without_resize`: it rewrites the control bytes so that every
@@ -587,8 +589,8 @@ load, drop it in your main package as `default.pgo`, and rebuild. Nothing in
 
 The charts below predate the suite above. They were produced with
 [v0.4.0](https://github.com/TomTonic/Set3/releases/tag/v0.4.0) on Go 1.23.1
-without PGO, by `lab/setbench`, and they cover a range the current suite does
-not: every size from 1 to 300 elements, one at a time, where the constant costs
+without PGO, by `lab/setbench`, and they are finer than the current suite at the
+small end: every size from 1 to 300 elements, one at a time, where the constant costs
 of allocating a container still dominate. Raw results are
 [in plain text](lab/results/benchresult.txt); see
 [lab/README.md](lab/README.md) for how to reproduce them.

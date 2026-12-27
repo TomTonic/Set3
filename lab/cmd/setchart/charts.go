@@ -158,9 +158,10 @@ func drawSpeedupRow(c *canvas, r runtimeRow, xs scale, y, rowHeight, labelCol fl
 	c.line(lo, mid-4, lo, mid+4, colText, 1, "")
 	c.line(hi, mid-4, hi, mid+4, colText, 1, "")
 
-	anchor, tx := "start", math.Max(x0, x1)+7
+	// Past the end of the whisker, not of the bar, or the two overprint.
+	anchor, tx := "start", math.Max(x1, hi)+7
 	if r.delta < 0 {
-		anchor, tx = "end", math.Min(x0, x1)-7
+		anchor, tx = "end", math.Min(x1, lo)-7
 	}
 	c.text(tx, mid+4, signedPercent(r.delta, 1), 11, colText, anchor, "600")
 }

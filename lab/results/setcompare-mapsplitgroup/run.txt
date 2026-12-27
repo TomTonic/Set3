@@ -1,9 +1,9 @@
 Set3 vs. map[T]struct{} — rtcompare suite
-generated: 2026-12-23T23:41:46+01:00
-elapsed:   2h29m11s
+generated: 2026-12-27T05:24:39+01:00
+elapsed:   5h25m43s
 go:        go1.27.5-X:mapsplitgroup darwin/arm64, 10 CPUs
-config:    sizes=[1000 16384 262144 2097152] curveSizes=[16384 2097152] keys=[uint64 string struct3x64] scenarios=[lookup-hit30 lookup-hit95 build-presized build-growing sliding-window mixed-index iterate] budget=15s hardcap=5m0s resamples=5000 level=0.95 memRepeats=7 processes=6 parallel=1 tag="mapsplitgroup"
-rows:      68 runtime, 48 memory, 0 load-curve
+config:    sizes=[5 12 45 300 1100 7400 50000 335000 2250000] memorySizes=[5 6 7 9 10 12 14 17 20 24 29 34 41 49 58 69 82 97 116 138 164 194 231 275 327 389 462 550 654 778 925 1100 1308 1556 1850 2200 2616 3111 3700 4400 5233 6223 7400 8800 10465 12445 14800 17600 20930 24890 29600 35200 41860 49780 59199 70400 83720 99561 118398 140800 167440 199121 236796 281600 334881 398243 473593 563200 669761 796485 947186 1126400 1339523 1592970 1894371] curveSizes=[7400 50000 2250000] keys=[uint64 string struct3x64] scenarios=[join dedup-stream build-growing lookup-hit30 lookup-hit95 iterate sliding-window] budget=15s hardcap=5m0s resamples=5000 level=0.95 memRepeats=7 processes=6 parallel=1 tag="mapsplitgroup"
+rows:      148 runtime, 900 memory, 0 load-curve
 
 Reading a runtime row
   delta_pct is positive when Set3 is faster. ci_low_pct/ci_high_pct bound it at
@@ -13,19 +13,20 @@ Reading a runtime row
   identical code. Read the note column even on a resolved row.
 
 Scenarios
-  build-presized  Load a known-size id list into a container created with the right capacity — the case where neither side ever rehashes.
-  build-growing   The same load without a size hint, so the container grows and rehashes its way up. This is what the fill charts in the README measure.
+  join            Hash join or semi-join: build a set from the smaller input, then probe it with ten times as many rows, of which a fifth match. The set is local to the function and its size is not known in advance.
   dedup-stream    Deduplicate a skewed event stream: a few keys recur constantly, most appear once. Contains-then-Add, as a deduplicator that has to emit the new ones must do.
+  build-growing   Fill a set without a size hint and hand it on, so it grows and rehashes its way up. This is what the fill charts in the README measure.
   lookup-hit30    Membership filter against a populated set, 30% of queries present — a blocklist or an allowlist check on the request path. Same hit rate as the README's search chart.
   lookup-hit95    The same filter where almost everything is present, which exercises the found path instead of the probe-until-empty path.
+  build-presized  Load a known-size id list into a container created with the right capacity — the case where neither side ever rehashes.
+  iterate         Walk every element once, as a flush or an export does. Set3 scans its groups linearly; the native map walks its buckets in a randomised order.
+  intersect       Intersect two sets with 20% overlap, as an inverted-index AND query does. Set3.Intersect against the loop a map user writes by hand.
+  graph-visited   Breadth-first traversal of a random 4-regular graph, using the container as the visited set. Dense integer keys and a fresh set per traversal.
   lookup-hit30-eqload The same membership filter with Set3 rehashed to the native map's occupancy, which holds the space/time trade fixed and asks what is left: the layout, not the operating point.
   lookup-hit95-eqload The hit-heavy filter at the native map's occupancy, for the same reason.
-  sliding-window  A fixed-size dedup window: remove the oldest key, insert the newest, forever. The workload that fills a Swiss table with tombstones.
-  churn-fresh     The same fixed-size window over keys the container has never seen — a deduplicator over a live stream, a cache, a work queue. sliding-window cycles a bounded ring, so a key returning to the table finds the home group it had before; here every insert probes from a fresh one, which is the case that decides whether tombstones are reused or merely accumulate.
-  mixed-index     A live membership index: 90% lookups at a 50% hit rate, 10% churn, constant size. The closest thing here to a service under load.
-  graph-visited   Breadth-first traversal of a random 4-regular graph, using the container as the visited set. Dense integer keys and a fresh set per traversal.
-  intersect       Intersect two sets with 20% overlap, as an inverted-index AND query does. Set3.Intersect against the loop a map user writes by hand.
-  iterate         Walk every element once, as a flush or an export does. Set3 scans its groups linearly; the native map walks its buckets in a randomised order.
+  mixed-index     Edge case: a live membership index, 90% lookups at a 50% hit rate, 10% churn, constant size. A service under load.
+  sliding-window  Edge case: a fixed-size dedup window, remove the oldest key, insert the newest, forever. The workload that fills a Swiss table with tombstones.
+  churn-fresh     Edge case: the same fixed-size window over keys the container has never seen — a deduplicator over a live stream, a cache, a work queue. sliding-window cycles a bounded ring, so a key returning to the table finds the home group it had before; here every insert probes from a fresh one, which is the case that decides whether tombstones are reused or merely accumulate.
 
 The load curve
   loadcurve.csv measures Set3 at several occupancies and the native map once,
