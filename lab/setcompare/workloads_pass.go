@@ -18,6 +18,7 @@ package setcompare
 
 import (
 	"fmt"
+	"math"
 
 	set3 "github.com/TomTonic/Set3"
 )
@@ -30,59 +31,259 @@ import (
 // The unit for all of them is per logical item, not per pass, which is what
 // Workload.ItemsPerOp converts.
 
+// Two things matter here that do not matter for a container that lives on.
+//
+// The pass itself is a function of its own, not a loop body in the batch
+// closure; only the graph traversal, which has no small sizes, is. In real code a set lives in some function, and a small set or map that
+// does not leave its function is kept on the stack by the compiler, which is most
+// of its cost. Inside a closure within a generic function the compiler does not
+// manage that for Set3, and the suite would report a cost nobody pays. The
+// functions are not inlined, for the same reason.
+// TestLocalSetsStayOnTheStack checks the outcome.
+//
+// And a small pass gets a new input every time, from a pool. A real program joins
+// different rows each time; the same fifty rows over and over would be learnt by
+// the branch predictor.
+
+// poolItems is how many items the inputs of a small pass hold together.
+const poolItems = 8192
+
+// inputPool holds the inputs of consecutive passes, back to back.
+type inputPool[T comparable] struct {
+	items   []T
+	perPass int
+}
+
+// passesFor returns how many different inputs a workload prepares when one pass
+// reads perPass items: a power of two, and one for passes that are long enough by
+// themselves.
+func passesFor(perPass int) int {
+	passes := 1
+	for 2*passes*perPass <= poolItems {
+		passes *= 2
+	}
+	return passes
+}
+
+// input returns the input of the i-th pass, starting over at the end of the pool.
+func (p inputPool[T]) input(i uint64) []T {
+	passes := uint64(len(p.items) / p.perPass) //nolint:gosec
+	at := int(i&(passes-1)) * p.perPass        //nolint:gosec
+	return p.items[at : at+p.perPass]
+}
+
 // buildFillWorkload measures filling a container with a known set of distinct
-// keys, either into a container created at the right capacity (presized) or
-// into an empty one that has to grow (presized == false).
+// keys and handing it to the caller, either starting at the right capacity
+// (presized) or from an empty one that has to grow (presized == false).
 //
 // The two variants answer different questions. Presized is the steady cost of
 // insertion with no rehashing anywhere in it, which is the number to quote for
 // a bulk load. Growing includes the whole rehash cascade from the default
-// capacity of 21 up to the final size, amortised over the elements — that is
+// capacity of 14 up to the final size, amortised over the elements — that is
 // the number the README's fill chart shows, and the one most programs actually
 // pay because most programs do not know the size in advance.
 func buildFillWorkload[T comparable](w *Workload, mk keyMaker[T], size int, presized bool) *Workload {
-	keys := buildKeys(mk, memberDomain, size)
+	passes := passesFor(size)
+	keys := inputPool[T]{buildKeys(mk, memberDomain, passes*size), size}
 	w.ItemsPerOp = float64(size)
 	w.Allocating = true
 
-	capacity := uint32(0)
+	fillS, fillM := fillSet[T], fillMap[T]
 	if presized {
-		capacity = uint32(size) //nolint:gosec
+		fillS, fillM = fillSetPresized[T], fillMapPresized[T]
 	}
 
+	var posSet, posMap uint64
 	w.Set3Batch = func(n uint64) {
 		var acc uint64
 		for range n {
-			s := set3.EmptyWithCapacity[T](capacity)
-			for _, k := range keys {
-				s.Add(k)
-			}
-			acc += uint64(s.Size())
+			acc += uint64(fillS(keys.input(posSet)).Size())
+			posSet++
 		}
 		sink += acc
 	}
 	w.MapBatch = func(n uint64) {
 		var acc uint64
 		for range n {
-			m := make(map[T]struct{}, capacity)
-			for _, k := range keys {
-				m[k] = struct{}{}
-			}
-			acc += uint64(len(m))
+			acc += uint64(len(fillM(keys.input(posMap))))
+			posMap++
 		}
 		sink += acc
 	}
 	w.Verify = func() error {
-		s := set3.EmptyWithCapacity[T](capacity)
-		m := make(map[T]struct{}, capacity)
-		for _, k := range keys {
-			s.Add(k)
-			m[k] = struct{}{}
+		for i := range uint64(passes) { //nolint:gosec
+			s, m := fillS(keys.input(i)), fillM(keys.input(i))
+			if err := sameSize("fill", int(s.Size()), len(m), size); err != nil {
+				return err
+			}
+			if err := sameContents(s, m); err != nil {
+				return fmt.Errorf("fill: %w", err)
+			}
 		}
-		return sameSize("fill", int(s.Size()), len(m), size)
+		return nil
 	}
-	w.Release = func() { keys = nil }
+	w.Release = func() { keys.items = nil }
 	return w
+}
+
+// fillSet is the growing fill of a Set3.
+//
+//go:noinline
+func fillSet[T comparable](keys []T) *set3.Set3[T] {
+	s := set3.Empty[T]()
+	for _, k := range keys {
+		s.Add(k)
+	}
+	return s
+}
+
+// fillMap is the growing fill of a map.
+//
+//go:noinline
+func fillMap[T comparable](keys []T) map[T]struct{} {
+	m := make(map[T]struct{})
+	for _, k := range keys {
+		m[k] = struct{}{}
+	}
+	return m
+}
+
+// fillSetPresized is the fill of a Set3 whose size is known.
+//
+//go:noinline
+func fillSetPresized[T comparable](keys []T) *set3.Set3[T] {
+	s := set3.EmptyWithCapacity[T](uint32(len(keys))) //nolint:gosec
+	for _, k := range keys {
+		s.Add(k)
+	}
+	return s
+}
+
+// fillMapPresized is the fill of a map whose size is known.
+//
+//go:noinline
+func fillMapPresized[T comparable](keys []T) map[T]struct{} {
+	m := make(map[T]struct{}, len(keys))
+	for _, k := range keys {
+		m[k] = struct{}{}
+	}
+	return m
+}
+
+// mapGroupSize is how many elements a map holds before it needs a table. Up to
+// there a local map lives on the stack, as an Empty set does up to 14 elements,
+// and a pass allocates nothing on either side.
+const mapGroupSize = 8
+
+// joinProbesPerRow is how many rows the join probes per row it builds from.
+// Joins build from the smaller input; ten is a cautious choice between the
+// inputs of about equal size and the factors of hundreds that databases see.
+const joinProbesPerRow = 10
+
+// joinHitRatio is the share of probed rows that find a partner. Most joins filter:
+// the build side is what a condition has left over.
+const joinHitRatio = 0.20
+
+// buildJoinWorkload measures a hash join, or in set terms a semi-join: put the
+// keys of the smaller input into a set, then go through the larger input and
+// count the rows whose key is in it.
+//
+// One set in six is built once and then probed like this, whether the code calls
+// it a join, a filter or "the ids we already have". The workload differs
+// from the lookup workloads in paying for the set too, and in the misses, which
+// are the majority. A row's key may occur several times among the probed rows, as
+// a foreign key does.
+//
+// The set is local and starts empty, since three out of four such sets are
+// created without a size.
+func buildJoinWorkload[T comparable](w *Workload, mk keyMaker[T], size int) *Workload {
+	const missesPerRow = 4 // distinct keys without a partner, per row built
+	probesPerPass := joinProbesPerRow * size
+	passes := passesFor(size + probesPerPass)
+	build := inputPool[T]{buildKeys(mk, memberDomain, passes*size), size}
+	misses := buildKeys(mk, missDomain, missesPerRow*size)
+	probe := inputPool[T]{make([]T, 0, passes*probesPerPass), probesPerPass}
+	rng := newSplitmix(0x5eed_5ca1_ab1e_0005)
+	for pass := range uint64(passes) { //nolint:gosec
+		members := build.input(pass)
+		for range probesPerPass {
+			from := misses
+			if rng.float64() < joinHitRatio {
+				from = members
+			}
+			probe.items = append(probe.items, from[rng.uint32n(uint32(len(from)))]) //nolint:gosec
+		}
+	}
+	w.ItemsPerOp = float64(size + probesPerPass)
+	w.Allocating = size > mapGroupSize
+
+	var posSet, posMap uint64
+	w.Set3Batch = func(n uint64) {
+		var acc uint64
+		for range n {
+			acc += joinSet(build.input(posSet), probe.input(posSet))
+			posSet++
+		}
+		sink += acc
+	}
+	w.MapBatch = func(n uint64) {
+		var acc uint64
+		for range n {
+			acc += joinMap(build.input(posMap), probe.input(posMap))
+			posMap++
+		}
+		sink += acc
+	}
+	w.Verify = func() error {
+		var hits uint64
+		for i := range uint64(passes) { //nolint:gosec
+			fromSet, fromMap := joinSet(build.input(i), probe.input(i)), joinMap(build.input(i), probe.input(i))
+			if fromSet != fromMap {
+				return fmt.Errorf("join: Set3 matched %d rows, the map matched %d", fromSet, fromMap)
+			}
+			hits += fromSet
+		}
+		if ratio := float64(hits) / float64(passes*probesPerPass); math.Abs(ratio-joinHitRatio) > 0.05 {
+			return fmt.Errorf("join: %.3f of the rows matched, expected about %.2f", ratio, joinHitRatio)
+		}
+		return nil
+	}
+	w.Release = func() { build.items, probe.items = nil, nil }
+	return w
+}
+
+// joinSet counts the probed rows that have a partner, with a Set3.
+//
+//go:noinline
+func joinSet[T comparable](build, probe []T) uint64 {
+	s := set3.Empty[T]()
+	for _, k := range build {
+		s.Add(k)
+	}
+	var hits uint64
+	for _, k := range probe {
+		if s.Contains(k) {
+			hits++
+		}
+	}
+	return hits
+}
+
+// joinMap counts the probed rows that have a partner, with a map.
+//
+//go:noinline
+func joinMap[T comparable](build, probe []T) uint64 {
+	m := make(map[T]struct{})
+	for _, k := range build {
+		m[k] = struct{}{}
+	}
+	var hits uint64
+	for _, k := range probe {
+		if _, ok := m[k]; ok {
+			hits++
+		}
+	}
+	return hits
 }
 
 // buildDedupWorkload measures deduplicating a skewed stream, in the shape a
@@ -95,62 +296,77 @@ func buildFillWorkload[T comparable](w *Workload, mk keyMaker[T], size int, pres
 // cache miss and the comparison degenerates into a memory latency measurement
 // that says nothing about either implementation.
 func buildDedupWorkload[T comparable](w *Workload, mk keyMaker[T], size int) *Workload {
-	members := buildKeys(mk, memberDomain, size)
-	stream := zipfStream(members, 2*size)
-	w.ItemsPerOp = float64(len(stream))
-	w.Allocating = true
+	passes := passesFor(2 * size)
+	members := inputPool[T]{buildKeys(mk, memberDomain, passes*size), size}
+	stream := inputPool[T]{make([]T, 0, passes*2*size), 2 * size}
+	rng := newSplitmix(0x5eed_5ca1_ab1e_0002)
+	for pass := range uint64(passes) { //nolint:gosec
+		stream.items = append(stream.items, zipfStream(members.input(pass), 2*size, rng)...)
+	}
+	w.ItemsPerOp = float64(2 * size)
+	w.Allocating = size > mapGroupSize
 
+	var posSet, posMap uint64
 	w.Set3Batch = func(n uint64) {
 		var acc uint64
 		for range n {
-			s := set3.Empty[T]()
-			var fresh uint64
-			for _, e := range stream {
-				if !s.Contains(e) {
-					s.Add(e)
-					fresh++
-				}
-			}
-			acc += fresh
+			acc += dedupSet(stream.input(posSet))
+			posSet++
 		}
 		sink += acc
 	}
 	w.MapBatch = func(n uint64) {
 		var acc uint64
 		for range n {
-			m := make(map[T]struct{})
-			var fresh uint64
-			for _, e := range stream {
-				if _, ok := m[e]; !ok {
-					m[e] = struct{}{}
-					fresh++
-				}
-			}
-			acc += fresh
+			acc += dedupMap(stream.input(posMap))
+			posMap++
 		}
 		sink += acc
 	}
 	w.Verify = func() error {
-		s := set3.Empty[T]()
-		m := make(map[T]struct{})
-		var freshSet, freshMap int
-		for _, e := range stream {
-			if !s.Contains(e) {
-				s.Add(e)
-				freshSet++
+		for i := range uint64(passes) { //nolint:gosec
+			fromSet, fromMap := dedupSet(stream.input(i)), dedupMap(stream.input(i))
+			if fromSet != fromMap {
+				return fmt.Errorf("dedup: Set3 emitted %d new keys, map emitted %d", fromSet, fromMap)
 			}
-			if _, ok := m[e]; !ok {
-				m[e] = struct{}{}
-				freshMap++
+			if fromSet == 0 || fromSet > uint64(size) { //nolint:gosec
+				return fmt.Errorf("dedup: %d new keys out of %d possible ones", fromSet, size)
 			}
 		}
-		if freshSet != freshMap {
-			return fmt.Errorf("dedup: Set3 emitted %d new keys, map emitted %d", freshSet, freshMap)
-		}
-		return sameSize("dedup", int(s.Size()), len(m), freshSet)
+		return nil
 	}
-	w.Release = func() { members, stream = nil, nil }
+	w.Release = func() { stream.items = nil }
 	return w
+}
+
+// dedupSet counts the distinct elements of a stream, with a Set3.
+//
+//go:noinline
+func dedupSet[T comparable](stream []T) uint64 {
+	s := set3.Empty[T]()
+	var fresh uint64
+	for _, e := range stream {
+		if !s.Contains(e) {
+			s.Add(e)
+			fresh++
+		}
+	}
+	return fresh
+}
+
+// dedupMap counts the distinct elements of a stream, with a map.
+//
+//go:noinline
+func dedupMap[T comparable](stream []T) uint64 {
+	m := make(map[T]struct{})
+	var fresh uint64
+	for _, e := range stream {
+		if _, ok := m[e]; !ok {
+			m[e] = struct{}{}
+			fresh++
+		}
+	}
+	return fresh
 }
 
 // buildIntersectWorkload measures intersecting two equally sized sets that
@@ -205,32 +421,13 @@ func buildIntersectWorkload[T comparable](w *Workload, mk keyMaker[T], size int)
 	w.MapBatch = func(n uint64) {
 		var acc uint64
 		for range n {
-			small, big := mapA, mapB
-			if len(mapB) <= len(mapA) {
-				small, big = mapB, mapA
-			}
-			result := make(map[T]struct{}, len(small))
-			for k := range small {
-				if _, ok := big[k]; ok {
-					result[k] = struct{}{}
-				}
-			}
-			acc += uint64(len(result))
+			acc += uint64(len(intersectMaps(mapA, mapB)))
 		}
 		sink += acc
 	}
 	w.Verify = func() error {
 		got := int(setA.Intersect(setB).Size())
-		small, big := mapA, mapB
-		if len(mapB) <= len(mapA) {
-			small, big = mapB, mapA
-		}
-		want := 0
-		for k := range small {
-			if _, ok := big[k]; ok {
-				want++
-			}
-		}
+		want := len(intersectMaps(mapA, mapB))
 		if got != want {
 			return fmt.Errorf("intersect: Set3 found %d common elements, the map loop found %d", got, want)
 		}
@@ -244,6 +441,23 @@ func buildIntersectWorkload[T comparable](w *Workload, mk keyMaker[T], size int)
 		setA, setB, mapA, mapB = nil, nil, nil, nil
 	}
 	return w
+}
+
+// intersectMaps is the intersection a map user writes by hand.
+//
+//go:noinline
+func intersectMaps[T comparable](a, b map[T]struct{}) map[T]struct{} {
+	small, big := a, b
+	if len(b) <= len(a) {
+		small, big = b, a
+	}
+	result := make(map[T]struct{}, len(small))
+	for k := range small {
+		if _, ok := big[k]; ok {
+			result[k] = struct{}{}
+		}
+	}
+	return result
 }
 
 // buildIterateWorkload measures walking every element of a populated container

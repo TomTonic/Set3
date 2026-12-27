@@ -86,7 +86,7 @@ Example:
 // Returns a set that is ready to use; there is no error case.
 //
 // Use this over Empty whenever the size is known up front — filling a
-// set that starts at the default capacity of 21 rehashes several times.
+// set that starts at the default capacity of 14 rehashes several times.
 // To resize a set that already holds elements, see Set3.RehashToCapacity.
 func EmptyWithCapacity[T comparable](initialCapacity uint32) *Set3[T] { ... }
 ```

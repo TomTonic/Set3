@@ -115,6 +115,11 @@ func loadFactor(retainedBytes, bytesPerSlot float64, elements int) float64 {
 	return float64(elements) / slots
 }
 
+// minSizeToWeigh is the size from which on a container's bytes tell how many
+// slots it has. Below it the fixed part, the map header or the Set3 struct,
+// weighs as much as the slots.
+const minSizeToWeigh = 1_000
+
 // measureNativeMapSlots builds a map[T]struct{} of the given size and reports
 // how many slots it ended up with, along with its load factor.
 //

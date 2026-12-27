@@ -3,6 +3,7 @@ package set3
 import (
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,27 +115,27 @@ func TestHashesAsWordOnlyForPlainBits(t *testing.T) {
 		name      string
 		got, want bool
 	}{
-		{"uint64 qualifies", hashesAsWord[uint64](), true},
-		{"int64 qualifies", hashesAsWord[int64](), true},
-		{"int qualifies", hashesAsWord[int](), true},
-		{"uint qualifies", hashesAsWord[uint](), true},
-		{"a type defined on uint64 qualifies", hashesAsWord[hashTestID](), true},
-		{"float64 does not", hashesAsWord[float64](), false},
-		{"a struct around a float64 does not", hashesAsWord[wrapped](), false},
-		{"complex64 does not", hashesAsWord[complex64](), false},
-		{"uint32 qualifies", hashesAsWord[uint32](), true},
-		{"int32 qualifies", hashesAsWord[int32](), true},
-		{"a type defined on int32 qualifies", hashesAsWord[hashTestID32](), true},
-		{"float32 does not", hashesAsWord[float32](), false},
-		{"a four-byte array does not", hashesAsWord[[4]byte](), false},
-		{"uint16 does not", hashesAsWord[uint16](), false},
-		{"uintptr qualifies", hashesAsWord[uintptr](), true},
-		{"a pointer qualifies", hashesAsWord[*int](), true},
-		{"unsafe.Pointer qualifies", hashesAsWord[unsafe.Pointer](), true},
-		{"a channel qualifies", hashesAsWord[chan int](), true},
-		{"a struct around a pointer does not", hashesAsWord[struct{ p *int }](), false},
-		{"an interface does not", hashesAsWord[any](), false},
-		{"string does not", hashesAsWord[string](), false},
+		{"uint64 qualifies", hashesAsWord(kindOf[uint64]()), true},
+		{"int64 qualifies", hashesAsWord(kindOf[int64]()), true},
+		{"int qualifies", hashesAsWord(kindOf[int]()), true},
+		{"uint qualifies", hashesAsWord(kindOf[uint]()), true},
+		{"a type defined on uint64 qualifies", hashesAsWord(kindOf[hashTestID]()), true},
+		{"float64 does not", hashesAsWord(kindOf[float64]()), false},
+		{"a struct around a float64 does not", hashesAsWord(kindOf[wrapped]()), false},
+		{"complex64 does not", hashesAsWord(kindOf[complex64]()), false},
+		{"uint32 qualifies", hashesAsWord(kindOf[uint32]()), true},
+		{"int32 qualifies", hashesAsWord(kindOf[int32]()), true},
+		{"a type defined on int32 qualifies", hashesAsWord(kindOf[hashTestID32]()), true},
+		{"float32 does not", hashesAsWord(kindOf[float32]()), false},
+		{"a four-byte array does not", hashesAsWord(kindOf[[4]byte]()), false},
+		{"uint16 does not", hashesAsWord(kindOf[uint16]()), false},
+		{"uintptr qualifies", hashesAsWord(kindOf[uintptr]()), true},
+		{"a pointer qualifies", hashesAsWord(kindOf[*int]()), true},
+		{"unsafe.Pointer qualifies", hashesAsWord(kindOf[unsafe.Pointer]()), true},
+		{"a channel qualifies", hashesAsWord(kindOf[chan int]()), true},
+		{"a struct around a pointer does not", hashesAsWord(kindOf[struct{ p *int }]()), false},
+		{"an interface does not", hashesAsWord(kindOf[any]()), false},
+		{"string does not", hashesAsWord(kindOf[string]()), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, tc.got) })
 	}
@@ -155,14 +156,14 @@ func TestHashesAsFloatOnlyForFloats(t *testing.T) {
 		name      string
 		got, want bool
 	}{
-		{"float64 qualifies", hashesAsFloat[float64](), true},
-		{"float32 qualifies", hashesAsFloat[float32](), true},
-		{"a type defined on float64 qualifies", hashesAsFloat[hashTestFloat](), true},
-		{"a struct around a float64 does not", hashesAsFloat[wrapped](), false},
-		{"complex64 does not", hashesAsFloat[complex64](), false},
-		{"uint64 does not", hashesAsFloat[uint64](), false},
-		{"int32 does not", hashesAsFloat[int32](), false},
-		{"an interface does not", hashesAsFloat[any](), false},
+		{"float64 qualifies", hashesAsFloat(kindOf[float64]()), true},
+		{"float32 qualifies", hashesAsFloat(kindOf[float32]()), true},
+		{"a type defined on float64 qualifies", hashesAsFloat(kindOf[hashTestFloat]()), true},
+		{"a struct around a float64 does not", hashesAsFloat(kindOf[wrapped]()), false},
+		{"complex64 does not", hashesAsFloat(kindOf[complex64]()), false},
+		{"uint64 does not", hashesAsFloat(kindOf[uint64]()), false},
+		{"int32 does not", hashesAsFloat(kindOf[int32]()), false},
+		{"an interface does not", hashesAsFloat(kindOf[any]()), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, tc.got) })
 	}
@@ -370,3 +371,6 @@ func TestFloatSetsHoldOneZeroAndOneNaN(t *testing.T) {
 		checkFloatSpecials(t, float32(math.Copysign(0, -1)), float32(math.NaN()), math.Float32frombits(0xffc00123))
 	})
 }
+
+// kindOf is what setUp asks once for a set of T.
+func kindOf[T any]() reflect.Kind { return reflect.TypeFor[T]().Kind() }

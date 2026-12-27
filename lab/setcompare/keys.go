@@ -29,7 +29,7 @@ import (
 //
 //   - uint64      a dedicated 64-bit routine, one multiply-xor round
 //   - int         the same routine as uint64, and the same map code; it runs in
-//     three workloads only, to show that the type most sets hold behaves so
+//     two workloads at a few sizes only, to show that it behaves so
 //   - string      the length-dispatched wyhash string path
 //   - struct3x64  three uint64 fields, hashed as one raw byte block
 //   - structmixed a uint64 and a string, which no raw-block hasher can take,
@@ -201,9 +201,11 @@ func mixedQueries[T comparable](members, misses []T, hitRatio float64, streamLen
 // implementations; the skew is where the interesting behaviour is, because the
 // hot keys stay resident and the comparison comes down to the probe sequence
 // rather than to memory latency.
-func zipfStream[T comparable](members []T, streamLen int) []T {
+//
+// The draws come from rng, so that several streams made one after the other
+// differ in their pattern as well as in their keys.
+func zipfStream[T comparable](members []T, streamLen int, rng *splitmix) []T {
 	out := make([]T, streamLen)
-	rng := newSplitmix(0x5eed_5ca1_ab1e_0002)
 	n := uint64(len(members))
 	for i := range out {
 		// A ratio of two uniforms gives a 1/x-ish tail cheaply and without a

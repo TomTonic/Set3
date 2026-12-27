@@ -2,64 +2,84 @@
 
 ### Set3 against `map[T]struct{}`
 
-go1.27.5 darwin/arm64, 10 CPUs · measured 2026-12-23 · rtcompare, 95% intervals
+go1.27.5 darwin/arm64, 10 CPUs · measured 2026-12-26 · rtcompare, 95% intervals
 
 | Workload | key type | sizes measured | Set3 vs. native map | resolved |
 | --- | --- | --- | --- | --- |
-| `build-presized` | uint64 | 1k – 2.1M | +42% to +74% | 4/4 |
-| `build-presized` | string | 1k – 2.1M | +33% to +68% | 4/4 |
-| `build-presized` | struct3x64 | 1k – 2.1M | +46% to +75% | 4/4 |
-| `build-growing` | uint64 | 1k – 2.1M | +52% to +54% | 4/4 |
-| `build-growing` | string | 1k – 2.1M | +29% to +35% | 4/4 |
-| `build-growing` | int | 1k – 2.1M | +53% to +54% | 4/4 |
-| `dedup-stream` | uint64 | 1k – 2.1M | +37% to +42% | 4/4 |
-| `dedup-stream` | string | 1k – 2.1M | +9% to +18% | 4/4 |
-| `dedup-stream` | struct3x64 | 1k – 2.1M | +32% to +37% | 4/4 |
-| `lookup-hit30` | uint64 | 1k – 2.1M | +29% to +50% | 4/4 |
-| `lookup-hit30` | string | 1k – 2.1M | +10% to +27% | 4/4 |
-| `lookup-hit30` | struct3x64 | 1k – 2.1M | +26% to +51% | 4/4 |
-| `lookup-hit30` | int | 1k – 2.1M | +29% to +46% | 4/4 |
-| `lookup-hit95` | uint64 | 1k – 2.1M | +33% to +41% | 4/4 |
-| `lookup-hit95` | struct3x64 | 1k – 2.1M | +35% to +48% | 4/4 |
-| `lookup-hit30-eqload` | uint64 | 1k – 2.1M | +36% to +48% | 4/4 |
-| `lookup-hit30-eqload` | string | 1k – 2.1M | +15% to +29% | 4/4 |
-| `lookup-hit30-eqload` | struct3x64 | 1k – 2.1M | +34% to +48% | 4/4 |
-| `lookup-hit95-eqload` | uint64 | 1k – 2.1M | +32% to +45% | 4/4 |
-| `lookup-hit95-eqload` | struct3x64 | 1k – 2.1M | +24% to +43% | 4/4 |
-| `sliding-window` | uint64 | 1k – 2.1M | +62% to +64% | 4/4 |
-| `sliding-window` | string | 1k – 2.1M | +48% to +53% | 4/4 |
-| `sliding-window` | int | 1k – 2.1M | +63% to +65% | 4/4 |
-| `churn-fresh` | uint64 | 1k – 2.1M | +61% to +64% | 4/4 |
-| `churn-fresh` | struct3x64 | 1k – 2.1M | +24% to +60% | 4/4 |
-| `mixed-index` | uint64 | 1k – 2.1M | +34% to +51% | 4/4 |
-| `mixed-index` | string | 1k – 2.1M | +14% to +34% | 4/4 |
-| `graph-visited` | uint64 | 1k – 262k | +32% to +47% | 3/3 |
-| `intersect` | uint64 | 1k – 2.1M | +50% to +67% | 4/4 |
-| `intersect` | string | 1k – 2.1M | +30% to +50% | 4/4 |
-| `iterate` | uint64 | 1k – 2.1M | +59% to +74% | 4/4 |
-| `iterate` | string | 1k – 2.1M | +48% to +66% | 4/4 |
-| `iterate` | struct3x64 | 1k – 2.1M | +60% to +73% | 4/4 |
+| `join` | uint64 | 5 – 335k | -10% to +64% | 8/8 |
+| `join` | int | 12 – 335k | +38% to +52% | 4/4 |
+| `join` | string | 5 – 335k | +16% to +42% | 8/8 |
+| `join` | struct3x64 | 5 – 335k | +23% to +57% | 8/8 |
+| `dedup-stream` | uint64 | 5 – 2.2M | -12% to +47% | 9/9 |
+| `dedup-stream` | string | 5 – 2.2M | +11% to +34% | 9/9 |
+| `dedup-stream` | struct3x64 | 5 – 2.2M | +11% to +44% | 9/9 |
+| `build-growing` | uint64 | 5 – 2.2M | -28% to +55% | 9/9 |
+| `build-growing` | string | 5 – 2.2M | -63% to +49% | 8/9 |
+| `build-growing` | struct3x64 | 5 – 2.2M | -71% to +52% | 9/9 |
+| `lookup-hit30` | uint64 | 5 – 2.2M | -11% to +56% | 9/9 |
+| `lookup-hit30` | int | 12 – 335k | +29% to +48% | 4/4 |
+| `lookup-hit30` | string | 5 – 2.2M | +7% to +38% | 9/9 |
+| `lookup-hit30` | struct3x64 | 5 – 2.2M | +24% to +51% | 9/9 |
+| `lookup-hit95` | uint64 | 5 – 2.2M | +26% to +47% | 9/9 |
+| `lookup-hit95` | string | 5 – 2.2M | +9% to +52% | 8/9 |
+| `lookup-hit95` | struct3x64 | 5 – 2.2M | +28% to +45% | 9/9 |
+| `build-presized` | uint64 | 12 – 335k | +18% to +52% | 4/4 |
+| `build-presized` | string | 12 – 335k | +11% to +60% | 4/4 |
+| `build-presized` | struct3x64 | 12 – 335k | +22% to +72% | 4/4 |
+| `iterate` | uint64 | 12 – 335k | +54% to +75% | 4/4 |
+| `iterate` | string | 12 – 335k | +43% to +70% | 4/4 |
+| `iterate` | struct3x64 | 12 – 335k | +55% to +75% | 4/4 |
+| `intersect` | uint64 | 300 – 335k | +56% to +56% | 3/3 |
+| `intersect` | string | 300 – 335k | +26% to +40% | 3/3 |
+| `graph-visited` | uint64 | 300 – 335k | +27% to +45% | 3/3 |
+| `lookup-hit30-eqload` | uint64 | 1k – 2.2M | +38% to +48% | 3/3 |
+| `lookup-hit30-eqload` | string | 1k – 2.2M | +16% to +22% | 3/3 |
+| `lookup-hit30-eqload` | struct3x64 | 1k – 2.2M | +34% to +50% | 3/3 |
+| `lookup-hit95-eqload` | uint64 | 1k – 2.2M | +33% to +40% | 3/3 |
+| `lookup-hit95-eqload` | string | 1k – 2.2M | +16% to +24% | 3/3 |
+| `mixed-index` | uint64 | 1k – 335k | +43% to +54% | 2/2 |
+| `mixed-index` | string | 1k – 335k | +30% to +34% | 2/2 |
+| `sliding-window` | uint64 | 1k – 335k | +41% to +43% | 2/2 |
+| `sliding-window` | string | 1k – 335k | +21% to +51% | 2/2 |
+| `churn-fresh` | uint64 | 1k – 335k | +33% to +43% | 2/2 |
+| `churn-fresh` | struct3x64 | 1k – 335k | -28% to +57% | 2/2 |
 
 Positive means Set3 is faster. A cell counts as resolved only when its interval excludes zero *and* the difference exceeds the machine's measured noise floor.
 
-| Fill history | key type | elements | Set3 | `map[T]struct{}` | ratio |
-| --- | --- | --- | --- | --- | --- |
-| `presized` | uint64 | 2.1M | 15.0 B/elem | 36.1 B/elem | **0.42×** |
-| `presized` | int | 2.1M | 15.0 B/elem | 36.1 B/elem | **0.42×** |
-| `presized` | string | 2.1M | 28.3 B/elem | 53.3 B/elem | **0.53×** |
-| `presized` | struct3x64 | 2.1M | 41.7 B/elem | 80.1 B/elem | **0.52×** |
-| `grown` | uint64 | 2.1M | 19.6 B/elem | 36.1 B/elem | **0.54×** |
-| `grown` | int | 2.1M | 19.6 B/elem | 36.1 B/elem | **0.54×** |
-| `grown` | string | 2.1M | 37.1 B/elem | 53.3 B/elem | **0.70×** |
-| `grown` | struct3x64 | 2.1M | 54.6 B/elem | 80.1 B/elem | **0.68×** |
-| `half-removed` | uint64 | 1M | 30.0 B/elem | 72.2 B/elem | **0.42×** |
-| `half-removed` | int | 1M | 30.0 B/elem | 72.2 B/elem | **0.42×** |
-| `half-removed` | string | 1M | 56.7 B/elem | 106.7 B/elem | **0.53×** |
-| `half-removed` | struct3x64 | 1M | 83.3 B/elem | 160.2 B/elem | **0.52×** |
-| `window-steady` | uint64 | 2.1M | 22.5 B/elem | 36.1 B/elem | **0.62×** |
-| `window-steady` | int | 2.1M | 22.5 B/elem | 36.1 B/elem | **0.62×** |
-| `window-steady` | string | 2.1M | 42.5 B/elem | 53.3 B/elem | **0.80×** |
-| `window-steady` | struct3x64 | 2.1M | 62.5 B/elem | 80.1 B/elem | **0.78×** |
+| Fill history | key type | sizes | Set3 | `map[T]struct{}` | ratio | range |
+| --- | --- | --- | --- | --- | --- | --- |
+| `presized` | uint64 | 5 … 925 (31) | 21.1 B/elem | 32.7 B/elem | **0.65×** | 0.41 … 1.25 |
+| `presized` | uint64 | 1k … 1.9M (44) | 15.6 B/elem | 30.8 B/elem | **0.51×** | 0.38 … 0.74 |
+| `presized` | int | 5 … 925 (31) | 21.1 B/elem | 32.7 B/elem | **0.65×** | 0.41 … 1.25 |
+| `presized` | int | 1k … 1.9M (44) | 15.6 B/elem | 30.8 B/elem | **0.51×** | 0.38 … 0.74 |
+| `presized` | string | 5 … 925 (31) | 37.9 B/elem | 46.6 B/elem | **0.81×** | 0.53 … 1.44 |
+| `presized` | string | 1k … 1.9M (44) | 29.2 B/elem | 45.5 B/elem | **0.64×** | 0.48 … 0.95 |
+| `presized` | struct3x64 | 5 … 925 (31) | 54.2 B/elem | 63.5 B/elem | **0.85×** | 0.49 … 1.48 |
+| `presized` | struct3x64 | 1k … 1.9M (44) | 42.4 B/elem | 68.4 B/elem | **0.62×** | 0.47 … 0.83 |
+| `grown` | uint64 | 5 … 925 (31) | 24.1 B/elem | 32.7 B/elem | **0.74×** | 0.43 … 1.62 |
+| `grown` | uint64 | 1k … 1.9M (44) | 18.8 B/elem | 30.2 B/elem | **0.62×** | 0.42 … 1.00 |
+| `grown` | int | 5 … 925 (31) | 24.1 B/elem | 32.7 B/elem | **0.74×** | 0.43 … 1.62 |
+| `grown` | int | 1k … 1.9M (44) | 18.8 B/elem | 30.2 B/elem | **0.62×** | 0.42 … 1.00 |
+| `grown` | string | 5 … 925 (31) | 43.6 B/elem | 46.6 B/elem | **0.94×** | 0.56 … 1.97 |
+| `grown` | string | 1k … 1.9M (44) | 35.1 B/elem | 44.6 B/elem | **0.79×** | 0.54 … 1.24 |
+| `grown` | struct3x64 | 5 … 925 (31) | 62.7 B/elem | 63.5 B/elem | **0.99×** | 0.55 … 2.07 |
+| `grown` | struct3x64 | 1k … 1.9M (44) | 51.5 B/elem | 66.9 B/elem | **0.77×** | 0.52 … 1.20 |
+| `half-removed` | uint64 | 5 … 925 (31) | 43.2 B/elem | 66.8 B/elem | **0.65×** | 0.41 … 1.25 |
+| `half-removed` | uint64 | 1k … 1.9M (44) | 31.2 B/elem | 61.6 B/elem | **0.51×** | 0.38 … 0.74 |
+| `half-removed` | int | 5 … 925 (31) | 43.2 B/elem | 66.8 B/elem | **0.65×** | 0.41 … 1.25 |
+| `half-removed` | int | 1k … 1.9M (44) | 31.2 B/elem | 61.6 B/elem | **0.51×** | 0.38 … 0.74 |
+| `half-removed` | string | 5 … 925 (31) | 77.5 B/elem | 95.2 B/elem | **0.81×** | 0.53 … 1.44 |
+| `half-removed` | string | 1k … 1.9M (44) | 58.4 B/elem | 91.1 B/elem | **0.64×** | 0.48 … 0.95 |
+| `half-removed` | struct3x64 | 5 … 925 (31) | 110.8 B/elem | 129.9 B/elem | **0.85×** | 0.49 … 1.48 |
+| `half-removed` | struct3x64 | 1k … 1.9M (44) | 84.8 B/elem | 136.7 B/elem | **0.62×** | 0.47 … 0.83 |
+| `window-steady` | uint64 | 5 … 925 (31) | 21.1 B/elem | 39.1 B/elem | **0.54×** | 0.33 … 1.25 |
+| `window-steady` | uint64 | 1k … 1.9M (44) | 15.6 B/elem | 37.9 B/elem | **0.41×** | 0.32 … 0.56 |
+| `window-steady` | int | 5 … 925 (31) | 21.1 B/elem | 39.1 B/elem | **0.54×** | 0.33 … 1.25 |
+| `window-steady` | int | 1k … 1.9M (44) | 15.6 B/elem | 37.9 B/elem | **0.41×** | 0.32 … 0.54 |
+| `window-steady` | string | 5 … 925 (31) | 37.9 B/elem | 56.0 B/elem | **0.68×** | 0.43 … 1.44 |
+| `window-steady` | string | 1k … 1.9M (44) | 29.2 B/elem | 56.1 B/elem | **0.52×** | 0.40 … 0.74 |
+| `window-steady` | struct3x64 | 5 … 925 (31) | 54.2 B/elem | 87.2 B/elem | **0.62×** | 0.35 … 1.48 |
+| `window-steady` | struct3x64 | 1k … 1.9M (44) | 42.4 B/elem | 96.5 B/elem | **0.44×** | 0.34 … 0.63 |
 
 Retained heap after a full collection, with the container reachable.
 
@@ -75,6 +95,12 @@ Retained heap after a full collection, with the container reachable.
 
 ![memory-uint64](lab/results/setcompare/memory-uint64.svg)
 
+![speedup-int](lab/results/setcompare/speedup-int.svg)
+
+![cost-int](lab/results/setcompare/cost-int.svg)
+
+![memory-int](lab/results/setcompare/memory-int.svg)
+
 ![speedup-string](lab/results/setcompare/speedup-string.svg)
 
 ![cost-string](lab/results/setcompare/cost-string.svg)
@@ -86,10 +112,4 @@ Retained heap after a full collection, with the container reachable.
 ![cost-struct3x64](lab/results/setcompare/cost-struct3x64.svg)
 
 ![memory-struct3x64](lab/results/setcompare/memory-struct3x64.svg)
-
-![speedup-int](lab/results/setcompare/speedup-int.svg)
-
-![cost-int](lab/results/setcompare/cost-int.svg)
-
-![memory-int](lab/results/setcompare/memory-int.svg)
 

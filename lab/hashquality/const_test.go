@@ -217,7 +217,7 @@ func TestHashingCompare32BitConstantsForSplitMixGroupCountBuckets(t *testing.T) 
 	}
 	const numberOfGroupCountsToTest = 307 // select higher values to get more accurate results. however 307 makes the test run for over 90 minutes, for example.
 	groupCountsToTest := make([]uint32, 0, numberOfGroupCountsToTest)
-	usualStartNumber := hashbench.NextPrime(uint64(math.Ceil(21.0 / maxAvgGroupLoad)))
+	usualStartNumber := hashbench.NextPrime(uint64(math.Ceil(14.0 / maxAvgGroupLoad)))
 	current := uint32(usualStartNumber)
 	for range min(numberOfGroupCountsToTest, 29) {
 		groupCountsToTest = append(groupCountsToTest, current)

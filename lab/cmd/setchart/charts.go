@@ -158,9 +158,10 @@ func drawSpeedupRow(c *canvas, r runtimeRow, xs scale, y, rowHeight, labelCol fl
 	c.line(lo, mid-4, lo, mid+4, colText, 1, "")
 	c.line(hi, mid-4, hi, mid+4, colText, 1, "")
 
-	anchor, tx := "start", math.Max(x0, x1)+7
+	// Past the end of the whisker, not of the bar, or the two overprint.
+	anchor, tx := "start", math.Max(x1, hi)+7
 	if r.delta < 0 {
-		anchor, tx = "end", math.Min(x0, x1)-7
+		anchor, tx = "end", math.Min(x1, lo)-7
 	}
 	c.text(tx, mid+4, signedPercent(r.delta, 1), 11, colText, anchor, "600")
 }
@@ -258,28 +259,47 @@ func memoryChart(rows []memoryRow, keyType, subtitle string) *canvas {
 		py := headerH + float64(i/cols)*(panelH+gapY)
 
 		var set3Pts, mapPts []point
-		ratio := 0.0
 		for _, r := range group {
 			set3Pts = append(set3Pts, point{float64(r.size), r.set3PerElem})
 			mapPts = append(mapPts, point{float64(r.size), r.mapPerElem})
-			ratio = r.ratio
 		}
 		drawLinePanel(c, px, py, panelW, panelH, shape, "bytes per element",
 			[]series{{name: "Set3", color: colSet3, points: set3Pts}, {name: "map", color: colMap, points: mapPts}},
-			false)
-		if ratio > 0 {
-			c.text(px+panelW-10, py+34, fmt.Sprintf("Set3 uses %.0f%% of the map's bytes", ratio*100), 11, colWin, "end", "600")
+			true)
+		text := ""
+		for _, band := range memoryBands {
+			if ratio := geomean(filter(group, band.holds), func(r memoryRow) float64 { return r.ratio }); ratio > 0 {
+				if text != "" {
+					text += ", "
+				}
+				text += fmt.Sprintf("%.0f%% %s", ratio*100, band.name)
+			}
 		}
+		c.text(px+panelW-10, py+34, "Set3 / map: "+text, 11, colText, "end", "600")
 	}
 	footnote(c, height-26, []string{
-		"Heap still live after a full collection, with the container reachable and the key material held constant. The x axis is logarithmic.",
+		"Heap still live after a full collection, with the container reachable and the key material held constant. Both axes logarithmic.",
 	})
 	return c
 }
 
+// memoryBand is a range of sizes whose memory is averaged on its own.
+type memoryBand struct {
+	name  string
+	holds func(memoryRow) bool
+}
+
+// memoryBands keeps small sets out of the average of large ones: below a thousand
+// elements the fixed parts of a container weigh as much as its elements, above it
+// they vanish, and a mean over both describes neither.
+var memoryBands = []memoryBand{
+	{"below 1,000 elements", func(r memoryRow) bool { return r.size < 1000 }},
+	{"from 1,000 up", func(r memoryRow) bool { return r.size >= 1000 }},
+}
+
 // drawLinePanel draws one framed panel with a titled pair of axes and its
-// series. logY selects a logarithmic vertical axis, which the cost panels want
-// and the memory panels do not.
+// series. logY selects a logarithmic vertical axis, which suits values that span
+// more than one order of magnitude.
 func drawLinePanel(c *canvas, x, y, w, h float64, title, unit string, ss []series, logY bool) {
 	const (
 		padLeft   = 52
@@ -324,13 +344,18 @@ func drawLinePanel(c *canvas, x, y, w, h float64, title, unit string, ss []serie
 		c.line(left, ty, right, ty, colGrid, 1, "")
 		c.text(left-7, ty+4, formatTick(t), 10, colMuted, "end", "400")
 	}
-	for _, s := range ss {
-		for _, p := range s.points {
-			tx := xs.at(p.x)
-			c.line(tx, bottom, tx, bottom+4, colAxis, 1, "")
-			c.text(tx, bottom+17, shortCount(int(p.x)), 10, colMuted, "middle", "400")
+	// Label every size that has room; a chart with many sizes shows a curve
+	// and needs only a few of them named.
+	const labelWidth = 34
+	labelled := math.Inf(-1)
+	for _, p := range ss[0].points {
+		tx := xs.at(p.x)
+		if tx-labelled < labelWidth {
+			continue
 		}
-		break
+		labelled = tx
+		c.line(tx, bottom, tx, bottom+4, colAxis, 1, "")
+		c.text(tx, bottom+17, shortCount(int(p.x)), 10, colMuted, "middle", "400")
 	}
 	c.line(left, bottom, right, bottom, colAxis, 1, "")
 
@@ -340,8 +365,12 @@ func drawLinePanel(c *canvas, x, y, w, h float64, title, unit string, ss []serie
 			pts = append(pts, [2]float64{xs.at(p.x), ys.at(p.y)})
 		}
 		c.polyline(pts, s.color, 2)
+		radius := 3.0
+		if len(pts) > 12 {
+			radius = 1.5
+		}
 		for _, p := range pts {
-			c.circle(p[0], p[1], 3, s.color)
+			c.circle(p[0], p[1], radius, s.color)
 		}
 	}
 }

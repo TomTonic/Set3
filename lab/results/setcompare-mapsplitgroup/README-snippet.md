@@ -2,44 +2,59 @@
 
 ### Set3 against `map[T]struct{}`
 
-go1.27.5-X:mapsplitgroup darwin/arm64, 10 CPUs · measured 2026-12-23 · rtcompare, 95% intervals
+go1.27.5-X:mapsplitgroup darwin/arm64, 10 CPUs · measured 2026-12-27 · rtcompare, 95% intervals
 
 | Workload | key type | sizes measured | Set3 vs. native map | resolved |
 | --- | --- | --- | --- | --- |
-| `build-presized` | uint64 | 1k – 2.1M | +34% to +70% | 4/4 |
-| `build-presized` | string | 1k – 2.1M | +27% to +68% | 4/4 |
-| `build-presized` | struct3x64 | 1k – 2.1M | +45% to +75% | 4/4 |
-| `build-growing` | uint64 | 1k – 2.1M | +44% to +51% | 4/4 |
-| `build-growing` | string | 1k – 2.1M | +20% to +31% | 4/4 |
-| `lookup-hit30` | uint64 | 1k – 2.1M | +25% to +43% | 4/4 |
-| `lookup-hit30` | string | 1k – 2.1M | +10% to +26% | 4/4 |
-| `lookup-hit30` | struct3x64 | 1k – 2.1M | +26% to +44% | 4/4 |
-| `lookup-hit95` | uint64 | 1k – 2.1M | +28% to +37% | 4/4 |
-| `lookup-hit95` | struct3x64 | 1k – 2.1M | +33% to +43% | 4/4 |
-| `sliding-window` | uint64 | 1k – 2.1M | +57% to +65% | 4/4 |
-| `sliding-window` | string | 1k – 2.1M | +49% to +52% | 4/4 |
-| `mixed-index` | uint64 | 1k – 2.1M | +30% to +44% | 4/4 |
-| `mixed-index` | string | 1k – 2.1M | +17% to +35% | 4/4 |
-| `iterate` | uint64 | 1k – 2.1M | +59% to +73% | 4/4 |
-| `iterate` | string | 1k – 2.1M | +47% to +68% | 4/4 |
-| `iterate` | struct3x64 | 1k – 2.1M | +59% to +73% | 4/4 |
+| `join` | uint64 | 5 – 335k | -5% to +64% | 8/8 |
+| `join` | string | 5 – 335k | +15% to +42% | 8/8 |
+| `join` | struct3x64 | 5 – 335k | +24% to +56% | 8/8 |
+| `dedup-stream` | uint64 | 5 – 2.2M | -11% to +45% | 9/9 |
+| `dedup-stream` | string | 5 – 2.2M | +3% to +34% | 9/9 |
+| `dedup-stream` | struct3x64 | 5 – 2.2M | +11% to +39% | 9/9 |
+| `build-growing` | uint64 | 5 – 2.2M | -66% to +52% | 9/9 |
+| `build-growing` | string | 5 – 2.2M | -68% to +44% | 9/9 |
+| `build-growing` | struct3x64 | 5 – 2.2M | -69% to +48% | 9/9 |
+| `lookup-hit30` | uint64 | 5 – 2.2M | -18% to +55% | 9/9 |
+| `lookup-hit30` | string | 5 – 2.2M | +6% to +39% | 9/9 |
+| `lookup-hit30` | struct3x64 | 5 – 2.2M | +22% to +50% | 9/9 |
+| `lookup-hit95` | uint64 | 5 – 2.2M | +21% to +47% | 9/9 |
+| `lookup-hit95` | string | 5 – 2.2M | +7% to +49% | 8/9 |
+| `lookup-hit95` | struct3x64 | 5 – 2.2M | +28% to +43% | 9/9 |
+| `iterate` | uint64 | 12 – 335k | +54% to +76% | 4/4 |
+| `iterate` | string | 12 – 335k | +43% to +70% | 4/4 |
+| `iterate` | struct3x64 | 12 – 335k | +54% to +75% | 4/4 |
+| `sliding-window` | uint64 | 1k – 335k | +35% to +39% | 2/2 |
+| `sliding-window` | string | 1k – 335k | +21% to +47% | 2/2 |
 
 Positive means Set3 is faster. A cell counts as resolved only when its interval excludes zero *and* the difference exceeds the machine's measured noise floor.
 
-| Fill history | key type | elements | Set3 | `map[T]struct{}` | ratio |
-| --- | --- | --- | --- | --- | --- |
-| `presized` | uint64 | 2.1M | 15.0 B/elem | 20.1 B/elem | **0.75×** |
-| `presized` | string | 2.1M | 28.3 B/elem | 37.3 B/elem | **0.76×** |
-| `presized` | struct3x64 | 2.1M | 41.7 B/elem | 53.3 B/elem | **0.78×** |
-| `grown` | uint64 | 2.1M | 19.6 B/elem | 20.1 B/elem | **0.98×** |
-| `grown` | string | 2.1M | 37.1 B/elem | 37.3 B/elem | **0.99×** |
-| `grown` | struct3x64 | 2.1M | 54.6 B/elem | 53.3 B/elem | **1.02×** |
-| `half-removed` | uint64 | 1M | 30.0 B/elem | 40.2 B/elem | **0.75×** |
-| `half-removed` | string | 1M | 56.7 B/elem | 74.7 B/elem | **0.76×** |
-| `half-removed` | struct3x64 | 1M | 83.3 B/elem | 106.7 B/elem | **0.78×** |
-| `window-steady` | uint64 | 2.1M | 22.5 B/elem | 20.1 B/elem | **1.12×** |
-| `window-steady` | string | 2.1M | 42.5 B/elem | 37.3 B/elem | **1.14×** |
-| `window-steady` | struct3x64 | 2.1M | 62.5 B/elem | 53.3 B/elem | **1.17×** |
+| Fill history | key type | sizes | Set3 | `map[T]struct{}` | ratio | range |
+| --- | --- | --- | --- | --- | --- | --- |
+| `presized` | uint64 | 5 … 925 (31) | 21.1 B/elem | 19.4 B/elem | **1.09×** | 0.73 … 1.88 |
+| `presized` | uint64 | 1k … 1.9M (44) | 15.6 B/elem | 17.1 B/elem | **0.91×** | 0.68 … 1.33 |
+| `presized` | string | 5 … 925 (31) | 37.9 B/elem | 34.2 B/elem | **1.11×** | 0.72 … 1.92 |
+| `presized` | string | 1k … 1.9M (44) | 29.2 B/elem | 31.9 B/elem | **0.92×** | 0.69 … 1.36 |
+| `presized` | struct3x64 | 5 … 925 (31) | 54.2 B/elem | 46.8 B/elem | **1.16×** | 0.73 … 1.94 |
+| `presized` | struct3x64 | 1k … 1.9M (44) | 42.4 B/elem | 45.5 B/elem | **0.93×** | 0.71 … 1.25 |
+| `grown` | uint64 | 5 … 925 (31) | 24.1 B/elem | 19.4 B/elem | **1.24×** | 0.77 … 2.44 |
+| `grown` | uint64 | 1k … 1.9M (44) | 18.8 B/elem | 16.8 B/elem | **1.12×** | 0.75 … 1.79 |
+| `grown` | string | 5 … 925 (31) | 43.6 B/elem | 34.2 B/elem | **1.27×** | 0.80 … 2.62 |
+| `grown` | string | 1k … 1.9M (44) | 35.1 B/elem | 31.2 B/elem | **1.12×** | 0.77 … 1.77 |
+| `grown` | struct3x64 | 5 … 925 (31) | 62.7 B/elem | 46.8 B/elem | **1.34×** | 0.83 … 2.72 |
+| `grown` | struct3x64 | 1k … 1.9M (44) | 51.5 B/elem | 44.6 B/elem | **1.15×** | 0.79 … 1.80 |
+| `half-removed` | uint64 | 5 … 925 (31) | 43.2 B/elem | 39.6 B/elem | **1.09×** | 0.73 … 1.88 |
+| `half-removed` | uint64 | 1k … 1.9M (44) | 31.2 B/elem | 34.3 B/elem | **0.91×** | 0.68 … 1.33 |
+| `half-removed` | string | 5 … 925 (31) | 77.5 B/elem | 70.0 B/elem | **1.11×** | 0.72 … 1.92 |
+| `half-removed` | string | 1k … 1.9M (44) | 58.4 B/elem | 63.7 B/elem | **0.92×** | 0.69 … 1.36 |
+| `half-removed` | struct3x64 | 5 … 925 (31) | 110.8 B/elem | 95.7 B/elem | **1.16×** | 0.73 … 1.94 |
+| `half-removed` | struct3x64 | 1k … 1.9M (44) | 84.8 B/elem | 91.1 B/elem | **0.93×** | 0.71 … 1.25 |
+| `window-steady` | uint64 | 5 … 925 (31) | 21.1 B/elem | 23.0 B/elem | **0.92×** | 0.57 … 1.88 |
+| `window-steady` | uint64 | 1k … 1.9M (44) | 15.6 B/elem | 21.2 B/elem | **0.74×** | 0.57 … 0.98 |
+| `window-steady` | string | 5 … 925 (31) | 37.9 B/elem | 41.0 B/elem | **0.92×** | 0.61 … 1.92 |
+| `window-steady` | string | 1k … 1.9M (44) | 29.2 B/elem | 39.3 B/elem | **0.74×** | 0.58 … 1.10 |
+| `window-steady` | struct3x64 | 5 … 925 (31) | 54.2 B/elem | 63.7 B/elem | **0.85×** | 0.52 … 1.94 |
+| `window-steady` | struct3x64 | 1k … 1.9M (44) | 42.4 B/elem | 64.3 B/elem | **0.66×** | 0.50 … 0.94 |
 
 Retained heap after a full collection, with the container reachable.
 

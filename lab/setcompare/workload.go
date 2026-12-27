@@ -159,6 +159,14 @@ type scenarioInfo struct {
 	// and nothing else.
 	keyTypes []string
 
+	// sizes are the sizes this scenario runs at by default, a selection of the
+	// size tiers. Nil means all of them, which is for the common uses.
+	sizes []int
+
+	// minSize is the smallest size at which the scenario means anything, zero
+	// for no limit.
+	minSize int
+
 	// maxSize caps the scenario, for workloads that rebuild a whole container
 	// per operation and would otherwise spend the entire run budget in one
 	// cell. Zero means no cap.
@@ -169,6 +177,7 @@ type scenarioInfo struct {
 // the catalogue, the builder switch, and the chart tool — and a typo in any of
 // them would silently drop a row.
 const (
+	scJoin          = "join"
 	scBuildPresized = "build-presized"
 	scBuildGrowing  = "build-growing"
 	scDedupStream   = "dedup-stream"
@@ -185,97 +194,134 @@ const (
 )
 
 var (
-	allKeyTypes    = []string{keyTypeUint64, keyTypeString, keyTypeStruct, keyTypeMixed}
+	// mainKeyTypes puts strings on a par with integers. In a survey of 4,500 sets
+	// in twenty Go projects, six in ten held strings.
+	mainKeyTypes   = []string{keyTypeUint64, keyTypeString, keyTypeStruct, keyTypeMixed}
+	withInt        = []string{keyTypeUint64, keyTypeInt, keyTypeString, keyTypeStruct, keyTypeMixed}
 	scalarKeyTypes = []string{keyTypeUint64, keyTypeString}
-	intKeyTypes    = []string{keyTypeUint64, keyTypeInt, keyTypeString}
+
+	// isolatedSizes are for workloads that isolate one cost: small, medium and
+	// large, at different places of the map's growth cycle.
+	isolatedSizes = []int{SizeSmall, SizeSome, SizeL2, SizeL3}
+	// algebraSizes are for workloads whose operand is one fixed structure. Below
+	// a few hundred elements the branch predictor would know it by heart.
+	algebraSizes = []int{SizeSome, SizeL2, SizeL3}
+	// equalLoadSizes are where the map is sparse enough for Set3 to match it.
+	equalLoadSizes = []int{SizeL1, SizeL2, SizeRAM}
+	// churnSizes are one table in the cache and one outside it.
+	churnSizes = []int{SizeL1, SizeL3}
 )
 
-// Workloads is the catalogue. Six of the ten are shaped after something a
-// program actually does with a set; the other four isolate one cost each,
-// because a realistic workload that mixes four costs cannot tell you which of
-// them moved.
+// Workloads is the catalogue, ordered by how often programs do what the workload
+// does. The first five are the common uses and run at every size: a survey of
+// 4,500 sets in twenty Go projects found that a fifth of them deduplicate within
+// one loop, a sixth are built once and probed like the build side of a join, a
+// sixth hold constants and are only looked up, and a quarter are filled and
+// handed on. The next group isolates one cost each or stands for a rarer use, at
+// a few sizes. The last three keep replacing elements, which one set in fifteen
+// does; they are the edge case, kept because it is the hardest one for this kind
+// of table.
 var Workloads = []scenarioInfo{
 	{
-		name:     scBuildPresized,
-		doc:      "Load a known-size id list into a container created with the right capacity — the case where neither side ever rehashes.",
-		unit:     "ns/element",
-		keyTypes: allKeyTypes,
-	},
-	{
-		name:     scBuildGrowing,
-		doc:      "The same load without a size hint, so the container grows and rehashes its way up. This is what the fill charts in the README measure.",
-		unit:     "ns/element",
-		keyTypes: intKeyTypes,
+		name: scJoin,
+		doc: "Hash join or semi-join: build a set from the smaller input, then probe it with ten times as many rows, of which a fifth match. " +
+			"The set is local to the function and its size is not known in advance.",
+		unit:     "ns/row",
+		keyTypes: withInt,
+		maxSize:  SizeL3,
 	},
 	{
 		name:     scDedupStream,
 		doc:      "Deduplicate a skewed event stream: a few keys recur constantly, most appear once. Contains-then-Add, as a deduplicator that has to emit the new ones must do.",
 		unit:     "ns/event",
-		keyTypes: allKeyTypes,
+		keyTypes: mainKeyTypes,
+	},
+	{
+		name:     scBuildGrowing,
+		doc:      "Fill a set without a size hint and hand it on, so it grows and rehashes its way up. This is what the fill charts in the README measure.",
+		unit:     "ns/element",
+		keyTypes: mainKeyTypes,
 	},
 	{
 		name:     scLookupHit30,
 		doc:      "Membership filter against a populated set, 30% of queries present — a blocklist or an allowlist check on the request path. Same hit rate as the README's search chart.",
 		unit:     "ns/lookup",
-		keyTypes: []string{keyTypeUint64, keyTypeInt, keyTypeString, keyTypeStruct, keyTypeMixed},
+		keyTypes: withInt,
 	},
 	{
 		name:     scLookupHit95,
 		doc:      "The same filter where almost everything is present, which exercises the found path instead of the probe-until-empty path.",
 		unit:     "ns/lookup",
-		keyTypes: []string{keyTypeUint64, keyTypeStruct},
+		keyTypes: mainKeyTypes,
 	},
 	{
-		name: scLookupHit30Eq,
-		doc: "The same membership filter with Set3 rehashed to the native map's occupancy, which holds the space/time trade fixed " +
-			"and asks what is left: the layout, not the operating point.",
-		unit:     "ns/lookup",
-		keyTypes: allKeyTypes,
+		name:     scBuildPresized,
+		doc:      "Load a known-size id list into a container created with the right capacity — the case where neither side ever rehashes.",
+		unit:     "ns/element",
+		keyTypes: mainKeyTypes,
+		sizes:    isolatedSizes,
 	},
 	{
-		name:     scLookupHit95Eq,
-		doc:      "The hit-heavy filter at the native map's occupancy, for the same reason.",
-		unit:     "ns/lookup",
-		keyTypes: []string{keyTypeUint64, keyTypeStruct},
-	},
-	{
-		name:     scSlidingWindow,
-		doc:      "A fixed-size dedup window: remove the oldest key, insert the newest, forever. The workload that fills a Swiss table with tombstones.",
-		unit:     "ns/(remove+insert)",
-		keyTypes: intKeyTypes,
-	},
-	{
-		name: scChurnFresh,
-		doc: "The same fixed-size window over keys the container has never seen — a deduplicator over a live stream, a cache, a work queue. " +
-			"sliding-window cycles a bounded ring, so a key returning to the table finds the home group it had before; here every insert probes from a fresh one, " +
-			"which is the case that decides whether tombstones are reused or merely accumulate.",
-		unit:     "ns/(remove+insert)",
-		keyTypes: []string{keyTypeUint64, keyTypeStruct},
-	},
-	{
-		name:     scMixedIndex,
-		doc:      "A live membership index: 90% lookups at a 50% hit rate, 10% churn, constant size. The closest thing here to a service under load.",
-		unit:     "ns/operation",
-		keyTypes: scalarKeyTypes,
-	},
-	{
-		name:     scGraphVisited,
-		doc:      "Breadth-first traversal of a random 4-regular graph, using the container as the visited set. Dense integer keys and a fresh set per traversal.",
-		unit:     "ns/edge",
-		keyTypes: []string{keyTypeUint64},
-		maxSize:  SizeL3,
+		name:     scIterate,
+		doc:      "Walk every element once, as a flush or an export does. Set3 scans its groups linearly; the native map walks its buckets in a randomised order.",
+		unit:     "ns/element",
+		keyTypes: mainKeyTypes,
+		sizes:    isolatedSizes,
 	},
 	{
 		name:     scIntersect,
 		doc:      "Intersect two sets with 20% overlap, as an inverted-index AND query does. Set3.Intersect against the loop a map user writes by hand.",
 		unit:     "ns/probe",
 		keyTypes: scalarKeyTypes,
+		sizes:    algebraSizes,
 	},
 	{
-		name:     scIterate,
-		doc:      "Walk every element once, as a flush or an export does. Set3 scans its groups linearly; the native map walks its buckets in a randomised order.",
-		unit:     "ns/element",
-		keyTypes: allKeyTypes,
+		name:     scGraphVisited,
+		doc:      "Breadth-first traversal of a random 4-regular graph, using the container as the visited set. Dense integer keys and a fresh set per traversal.",
+		unit:     "ns/edge",
+		keyTypes: []string{keyTypeUint64},
+		sizes:    algebraSizes,
+		maxSize:  SizeL3,
+	},
+	{
+		name: scLookupHit30Eq,
+		doc: "The same membership filter with Set3 rehashed to the native map's occupancy, which holds the space/time trade fixed " +
+			"and asks what is left: the layout, not the operating point.",
+		unit:     "ns/lookup",
+		keyTypes: mainKeyTypes,
+		sizes:    equalLoadSizes,
+		minSize:  minSizeToWeigh,
+	},
+	{
+		name:     scLookupHit95Eq,
+		doc:      "The hit-heavy filter at the native map's occupancy, for the same reason.",
+		unit:     "ns/lookup",
+		keyTypes: scalarKeyTypes,
+		sizes:    equalLoadSizes,
+		minSize:  minSizeToWeigh,
+	},
+	{
+		name:     scMixedIndex,
+		doc:      "Edge case: a live membership index, 90% lookups at a 50% hit rate, 10% churn, constant size. A service under load.",
+		unit:     "ns/operation",
+		keyTypes: scalarKeyTypes,
+		sizes:    churnSizes,
+	},
+	{
+		name:     scSlidingWindow,
+		doc:      "Edge case: a fixed-size dedup window, remove the oldest key, insert the newest, forever. The workload that fills a Swiss table with tombstones.",
+		unit:     "ns/(remove+insert)",
+		keyTypes: scalarKeyTypes,
+		sizes:    churnSizes,
+	},
+	{
+		name: scChurnFresh,
+		doc: "Edge case: the same fixed-size window over keys the container has never seen — a deduplicator over a live stream, a cache, a work queue. " +
+			"sliding-window cycles a bounded ring, so a key returning to the table finds the home group it had before; here every insert probes from a fresh one, " +
+			"which is the case that decides whether tombstones are reused or merely accumulate.",
+		unit:     "ns/(remove+insert)",
+		keyTypes: []string{keyTypeUint64, keyTypeStruct},
+		sizes:    churnSizes,
 	},
 }
 
@@ -289,9 +335,10 @@ func scenarioByName(name string) (scenarioInfo, bool) {
 	return scenarioInfo{}, false
 }
 
-// appliesTo reports whether this scenario runs for the given key type and size.
+// appliesTo reports whether this scenario can run for the given key type and
+// size. Whether a run includes it there is up to Config.schedules.
 func (s scenarioInfo) appliesTo(keyType string, size int) bool {
-	if s.maxSize > 0 && size > s.maxSize {
+	if size < s.minSize || s.maxSize > 0 && size > s.maxSize {
 		return false
 	}
 	for _, k := range s.keyTypes {
@@ -350,6 +397,8 @@ func buildWorkload[T comparable](scenario, keyType string, size int, mk keyMaker
 	}
 
 	switch scenario {
+	case scJoin:
+		return buildJoinWorkload(base, mk, size), nil
 	case scBuildPresized:
 		return buildFillWorkload(base, mk, size, true), nil
 	case scBuildGrowing:
@@ -357,13 +406,13 @@ func buildWorkload[T comparable](scenario, keyType string, size int, mk keyMaker
 	case scDedupStream:
 		return buildDedupWorkload(base, mk, size), nil
 	case scLookupHit30:
-		return buildLookupWorkload(base, mk, size, 0.30, false), nil
+		return buildLookupWorkload(base, mk, size, 0.30, false)
 	case scLookupHit95:
-		return buildLookupWorkload(base, mk, size, 0.95, false), nil
+		return buildLookupWorkload(base, mk, size, 0.95, false)
 	case scLookupHit30Eq:
-		return buildLookupWorkload(base, mk, size, 0.30, true), nil
+		return buildLookupWorkload(base, mk, size, 0.30, true)
 	case scLookupHit95Eq:
-		return buildLookupWorkload(base, mk, size, 0.95, true), nil
+		return buildLookupWorkload(base, mk, size, 0.95, true)
 	case scSlidingWindow:
 		return buildSlidingWindowWorkload(base, mk, size), nil
 	case scChurnFresh:

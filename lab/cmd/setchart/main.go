@@ -35,6 +35,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,25 +224,48 @@ func headlineTable(rows []runtimeRow) string {
 	return b.String()
 }
 
-// memoryTable summarises the footprint per fill history at the largest size
-// measured, which is the size where the constant overheads have washed out.
+// memoryTable summarises the footprint per fill history, for small and for large
+// sets: geometric means over the sizes measured, and the best and worst ratio. A single size would not do,
+// because both containers follow a sawtooth as they grow and the ratio at one
+// size is an accident of where in the two sawteeth it falls.
 func memoryTable(rows []memoryRow) string {
 	var b strings.Builder
-	b.WriteString("| Fill history | key type | elements | Set3 | `map[T]struct{}` | ratio |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Fill history | key type | sizes | Set3 | `map[T]struct{}` | ratio | range |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, shape := range distinct(rows, func(r memoryRow) string { return r.shape }) {
 		for _, keyType := range distinct(rows, func(r memoryRow) string { return r.keyType }) {
-			group := filter(rows, func(r memoryRow) bool { return r.shape == shape && r.keyType == keyType })
-			if len(group) == 0 {
-				continue
+			for _, band := range memoryBands {
+				group := filter(rows, func(r memoryRow) bool { return r.shape == shape && r.keyType == keyType && band.holds(r) })
+				if len(group) == 0 {
+					continue
+				}
+				lo, hi := group[0].ratio, group[0].ratio
+				for _, r := range group {
+					lo, hi = min(lo, r.ratio), max(hi, r.ratio)
+				}
+				fmt.Fprintf(&b, "| `%s` | %s | %s … %s (%d) | %.1f B/elem | %.1f B/elem | **%.2f×** | %.2f … %.2f |\n",
+					shape, keyType, shortCount(group[0].size), shortCount(group[len(group)-1].size), len(group),
+					geomean(group, func(r memoryRow) float64 { return r.set3PerElem }),
+					geomean(group, func(r memoryRow) float64 { return r.mapPerElem }),
+					geomean(group, func(r memoryRow) float64 { return r.ratio }), lo, hi)
 			}
-			last := group[len(group)-1]
-			fmt.Fprintf(&b, "| `%s` | %s | %s | %.1f B/elem | %.1f B/elem | **%.2f×** |\n",
-				shape, keyType, shortCount(last.elements), last.set3PerElem, last.mapPerElem, last.ratio)
 		}
 	}
 	b.WriteString("\nRetained heap after a full collection, with the container reachable.\n\n")
 	return b.String()
+}
+
+// geomean is the geometric mean of one column, the average that suits ratios:
+// the mean ratio is the ratio of the means.
+func geomean(rows []memoryRow, col func(memoryRow) float64) float64 {
+	if len(rows) == 0 {
+		return 0
+	}
+	sum := 0.0
+	for _, r := range rows {
+		sum += math.Log(col(r))
+	}
+	return math.Exp(sum / float64(len(rows)))
 }
 
 func minf(a, b float64) float64 {

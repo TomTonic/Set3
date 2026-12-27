@@ -17,10 +17,14 @@
 package setcompare
 
 import (
+	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
+	set3 "github.com/TomTonic/Set3"
 	"github.com/TomTonic/Set3/lab/measure"
 	"github.com/TomTonic/rtcompare/multiproc"
 )
@@ -34,13 +38,14 @@ import (
 // that collided, a query stream that turned out to be all misses, a sliding
 // window that fell out of step) does not fail: it reports a confident,
 // meaningless speedup. Every workload builder therefore ships a Verify closure
-// that compares the two containers element by element, and this test runs all
-// of them at a size small enough to finish in a second.
+// that compares the two containers, and this test runs all of them at a tiny
+// size, where a pass takes its input from a pool, at one that has just outgrown
+// the first table, and at one that has grown several times.
 func TestWorkloadsAgree(t *testing.T) {
-	const size = 4096
 	for _, info := range Workloads {
-		for _, keyType := range info.keyTypes {
-			t.Run(info.name+"/"+keyType, func(t *testing.T) {
+		for _, cell := range cellsAt(info, SizeTiny, SizeFew, 4096) {
+			keyType, size := cell.keyType, cell.size
+			t.Run(fmt.Sprintf("%s/%s/%d", info.name, keyType, size), func(t *testing.T) {
 				w, err := newWorkload(info.name, keyType, size)
 				if err != nil {
 					t.Fatalf("building the workload failed: %v", err)
@@ -58,6 +63,135 @@ func TestWorkloadsAgree(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// cellsAt lists the cells of a scenario for all its key types at those of the
+// given sizes it can run at.
+func cellsAt(info scenarioInfo, sizes ...int) []runtimeCell {
+	var cells []runtimeCell
+	for _, keyType := range info.keyTypes {
+		for _, size := range sizes {
+			if info.appliesTo(keyType, size) {
+				cells = append(cells, runtimeCell{info, keyType, size})
+			}
+		}
+	}
+	return cells
+}
+
+// TestLocalSetsStayOnTheStack makes sure the suite charges a small set what it
+// costs in a real program, where a set that does not leave its function needs no
+// memory from the heap.
+//
+// The join and the deduplication workload run each pass in a function of its own
+// for that reason. Moved into the batch closure, the same code allocates every
+// set, and nothing but the timings would show it.
+//
+// It counts what both workloads allocate per element, for Set3 at up to 12
+// elements and for the map at 5, and requires nothing.
+func TestLocalSetsStayOnTheStack(t *testing.T) {
+	if testing.CoverMode() != "" {
+		t.Skip("coverage counters make set3.Empty too large to inline")
+	}
+	for _, scenario := range []string{scJoin, scDedupStream} {
+		for _, keyType := range []string{keyTypeUint64, keyTypeString, keyTypeStruct} {
+			for _, size := range []int{SizeTiny, SizeSmall} {
+				w, err := newWorkload(scenario, keyType, size)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var res RuntimeResult
+				measureAllocations(w, &res, 1000)
+				// The runtime itself allocates a few objects now and then.
+				if res.Set3MallocsPerItem*w.ItemsPerOp > 0.1 {
+					t.Errorf("%s/%s/%d: Set3 allocates %.2f objects per pass", scenario, keyType, size, res.Set3MallocsPerItem*w.ItemsPerOp)
+				}
+				if size == SizeTiny && res.MapMallocsPerItem*w.ItemsPerOp > 0.1 {
+					t.Errorf("%s/%s/%d: the map allocates %.2f objects per pass", scenario, keyType, size, res.MapMallocsPerItem*w.ItemsPerOp)
+				}
+			}
+		}
+	}
+}
+
+// TestScheduleFollowsHowSetsAreUsed makes sure the published comparison answers
+// for the sets people have: mostly small ones, mostly of strings, filled once and
+// then probed, and rarely ones that keep replacing their elements.
+//
+// The schedule comes from the catalogue in Workloads and Config.schedules.
+//
+// It counts the cells of a default run and requires that the common uses make up
+// more than half of them and run for strings from five elements up, that strings
+// get as many cells as uint64 there, and that replacement gets less than a tenth.
+// It also requires that asking for a size gives it to every workload that can run
+// there.
+func TestScheduleFollowsHowSetsAreUsed(t *testing.T) {
+	cfg, err := LoadConfig(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := []string{scJoin, scDedupStream, scBuildGrowing, scLookupHit30, scLookupHit95}
+	churn := []string{scMixedIndex, scSlidingWindow, scChurnFresh}
+	cells := runtimeCells(cfg)
+	var nCommon, nChurn, nString, nUint64 int
+	for _, c := range cells {
+		switch {
+		case slices.Contains(common, c.info.name):
+			nCommon++
+			switch c.keyType {
+			case keyTypeString:
+				nString++
+			case keyTypeUint64:
+				nUint64++
+			}
+		case slices.Contains(churn, c.info.name):
+			nChurn++
+		}
+	}
+	t.Logf("%d cells: %d for the common uses, %d of them strings, and %d for replacement", len(cells), nCommon, nString, nChurn)
+	if 2*nCommon <= len(cells) || nString != nUint64 || nChurn == 0 || 10*nChurn >= len(cells) {
+		t.Errorf("of %d cells %d are common uses (%d string, %d uint64) and %d replacement", len(cells), nCommon, nString, nUint64, nChurn)
+	}
+	for _, name := range common {
+		info, _ := scenarioByName(name)
+		for _, size := range []int{SizeTiny, SizeSmall, SizeFew, SizeSome, SizeL1, SizeL2, SizeMid, SizeL3} {
+			if !cfg.schedules(info, keyTypeString, size) {
+				t.Errorf("%s does not run for %d strings", name, size)
+			}
+		}
+	}
+
+	t.Setenv("SET3_CMP_SIZES", "2000")
+	if cfg, err = LoadConfig(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range Workloads {
+		if !cfg.schedules(info, info.keyTypes[0], 2000) {
+			t.Errorf("%s ignores the size asked for", info.name)
+		}
+	}
+}
+
+// TestSmallContainersAreWeighedExactly makes sure the memory figures hold for the
+// sets most programs have, which take a few hundred bytes each.
+//
+// The memory pass weighs containers by how much the heap grows, and one small
+// container disappears in what the runtime allocates for itself; the pass
+// therefore weighs many together.
+//
+// It weighs sets of five uint64 grown from empty. Such a set is its struct plus
+// three groups of a control word and eight elements, and the allocator rounds
+// each up by at most an eighth.
+func TestSmallContainersAreWeighedExactly(t *testing.T) {
+	res := measureMemoryCell(shapeGrown, keyTypeUint64, SizeTiny, 3)
+	want := float64(unsafe.Sizeof(set3.Set3[uint64]{}) + 3*(8+8*8))
+	t.Logf("a set of %d uint64 takes %.1f bytes, a map %.1f; the set's parts add up to %.0f", res.Elements, res.Set3Bytes, res.MapBytes, want)
+	if res.Set3Bytes < want || res.Set3Bytes > want*9/8 {
+		t.Errorf("weighed %.1f bytes for a set whose parts take %.0f", res.Set3Bytes, want)
+	}
+	if res.MapBytes < 5*8 || res.MapBytes > 1000 {
+		t.Errorf("%.1f bytes is not what a map of five uint64 can take", res.MapBytes)
 	}
 }
 

@@ -2,6 +2,7 @@ package hashing
 
 import (
 	"reflect"
+	"sync"
 	"unsafe"
 )
 
@@ -68,7 +69,8 @@ func (h RuntimeHasher[K]) Func() HashFunction {
 // generic type parameter K. The returned RuntimeHasher contains the provided
 // seed and the selected hash function.
 //
-// Selection happens once, at construction time, in this order:
+// Selection happens at construction time, for structs and arrays once per type,
+// in this order:
 //
 //  1. Interface types (reflect.TypeOf yields nil) use the maphash fallback,
 //     which resolves the dynamic type per value.
@@ -131,30 +133,43 @@ func MakeRuntimeHasher[K comparable](seed uint64) RuntimeHasher[K] {
 	case reflect.String:
 		h.fn = HashString
 	default:
-		switch {
-		case CanUseUnsafeRawByteBlockHasherType(t).Eligible:
-			// Fast path for layouts that are safe for raw byte-block hashing
-			// according to Go equality semantics.
-			// The size is known now, so a routine made for it is stored
-			// itself: through HashAsByteArray, which looks it up for every
-			// hash, a lookup of three uint64 took 12 % longer.
-			if h.fn = fixedSizeByteBlockHasher(int(t.Size())); h.fn == nil { //nolint:gosec
-				h.fn = HashAsByteArray[K]
-			}
-		default:
-			// Reflection-based generator produces a fast, type-specific hash
-			// closure (e.g. for structs with padding, floats, strings, or
-			// complex fields). No reflection happens at hash time. It returns
-			// nil for types it cannot handle, e.g. structs with interface
-			// fields, which fall back to maphash.
-			if fn := GenerateHashFunction(t); fn != nil {
-				h.fn = fn
-			} else {
-				h.fn = HashFallbackMaphash[K]
-			}
+		// The layout of a struct or an array takes a while to analyse and never
+		// changes, and a program may create a great many small sets of one type.
+		if fn, ok := layoutHashCache.Load(t); ok {
+			h.fn = fn.(HashFunction)
+		} else {
+			h.fn = hashByLayout[K](t)
+			layoutHashCache.Store(t, h.fn)
 		}
 	}
 	return h
+}
+
+// layoutHashCache caches hashByLayout results by reflect.Type.
+var layoutHashCache sync.Map // map[reflect.Type]HashFunction
+
+// hashByLayout chooses the hash for a type that is not a primitive, which is K
+// and t alike: steps 3 to 5 of [MakeRuntimeHasher].
+func hashByLayout[K comparable](t reflect.Type) HashFunction {
+	if CanUseUnsafeRawByteBlockHasherType(t).Eligible {
+		// Fast path for layouts that are safe for raw byte-block hashing
+		// according to Go equality semantics.
+		// The size is known now, so a routine made for it is stored itself:
+		// through HashAsByteArray, which looks it up for every hash, a lookup
+		// of three uint64 took 12 % longer.
+		if fn := fixedSizeByteBlockHasher(int(t.Size())); fn != nil { //nolint:gosec
+			return fn
+		}
+		return HashAsByteArray[K]
+	}
+	// Reflection-based generator produces a fast, type-specific hash closure
+	// (e.g. for structs with padding, floats, strings, or complex fields). No
+	// reflection happens at hash time. It returns nil for types it cannot handle,
+	// e.g. structs with interface fields, which fall back to maphash.
+	if fn := GenerateHashFunction(t); fn != nil {
+		return fn
+	}
+	return HashFallbackMaphash[K]
 }
 
 // Noescape hides the pointer p from escape analysis, preventing it
