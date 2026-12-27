@@ -66,7 +66,7 @@ linters:
       # gosec flags here is a struct field offset or size that the Go type
       # system already bounds, and the unsafe.Pointer arithmetic is the point
       # of the package.
-      - path: ^hashing/(hashgen|bytehash|rawblock|hasher|primitives)\.go$
+      - path: ^internal/hashing/(hashgen|bytehash|rawblock|hasher|primitives)\.go$
         linters:
           - gosec
         text: "G(103|115)"

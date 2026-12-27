@@ -76,7 +76,7 @@ func unusedImports(body []byte) []byte {
 		body = bytes.Replace(body, []byte("\t\"unsafe\"\n"), nil, 1)
 	}
 	if !bytes.Contains(body, []byte("hashing.")) {
-		body = bytes.Replace(body, []byte("\n\t\"github.com/TomTonic/Set3/hashing\"\n"), nil, 1)
+		body = bytes.Replace(body, []byte("\n\t\"github.com/TomTonic/Set3/internal/hashing\"\n"), nil, 1)
 	}
 	return body
 }

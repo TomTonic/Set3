@@ -19,7 +19,7 @@ package inlining
 import (
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // abiMapType mirrors the head of internal/abi.MapType in Go 1.27 on a 64-bit

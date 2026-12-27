@@ -26,7 +26,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 	"github.com/TomTonic/Set3/lab/hashalt"
 	"github.com/TomTonic/Set3/lab/hashbench"
 	"github.com/TomTonic/rtcompare"

@@ -2,7 +2,7 @@
 
 package set3
 
-import "github.com/TomTonic/Set3/hashing"
+import "github.com/TomTonic/Set3/internal/hashing"
 
 // EmptyWithCapacityAndHashFunction creates an empty Set3 exactly as
 // EmptyWithCapacity does, but hashing its elements with fn instead of the

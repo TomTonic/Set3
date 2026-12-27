@@ -16,7 +16,7 @@
 
 package hashalt
 
-import "github.com/TomTonic/Set3/hashing"
+import "github.com/TomTonic/Set3/internal/hashing"
 
 // SIMDString returns nil: StringSIMD needs a build with GOEXPERIMENT=simd for
 // arm64.

@@ -20,7 +20,7 @@ import (
 	"encoding/binary"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // The serial byte-block routines that the hashing package used until the

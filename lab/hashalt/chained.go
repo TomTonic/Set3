@@ -19,7 +19,7 @@ package hashalt
 import (
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // The former hashes of fixed-size blocks and of structs of floats, which went

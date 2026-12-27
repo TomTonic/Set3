@@ -20,7 +20,7 @@ import (
 	"hash/maphash"
 	"unsafe"
 
-	"github.com/TomTonic/Set3/hashing"
+	"github.com/TomTonic/Set3/internal/hashing"
 )
 
 // Why does it slow short strings down that StringMaphash may call another hash

@@ -10,7 +10,7 @@ beyond the Go tool.
 set3.go            the library: the Set3 type and every operation on it
 set3_test.go       behaviour tests   set3_tombstone_test.go  probe-chain tests
 set3_fuzz_test.go  fuzz targets
-hashing/           hash function selection and the per-type hash routines
+internal/hashing/  hash function selection and the per-type hash routines
 internal/prime/    the primality search that sizes the control table
 lab/               experiments and long-running measurements
 ```
@@ -44,7 +44,7 @@ go test -tags set3lab ./...             # the full experiments: hours
 ```
 
 `go vet ./...` reports one known finding, `unsafeptr` in
-`hashing/hasher.go`. That line is the pointer-laundering idiom `Noescape` exists
+`internal/hashing/hasher.go`. That line is the pointer-laundering idiom `Noescape` exists
 for; golangci-lint has it suppressed with a reason. Use `golangci-lint run`
 rather than bare `go vet`.
 

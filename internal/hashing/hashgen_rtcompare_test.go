@@ -6,7 +6,7 @@
 // build; the lab measures runtime only through rtcompare across processes, so
 // they moved here. Run them with:
 //
-//	go test -tags set3lab -run TestRtcompare_ -v ./hashing
+//	go test -tags set3lab -run TestRtcompare_ -v ./internal/hashing
 package hashing
 
 import (
